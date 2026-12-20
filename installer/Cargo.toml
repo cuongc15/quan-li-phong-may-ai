@@ -1,0 +1,21 @@
+[package]
+name = "qlpm_installer"
+version = "16.7.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "Bộ cài đặt độc lập Quản lí phòng máy (Máy chủ Giáo viên & Máy trạm Học sinh)"
+
+[[bin]]
+name = "CaiDat_QuanLiPhongMay_Ver16"
+path = "src/main.rs"
+
+[dependencies]
+qlpm_common = { path = "../common" }
+eframe = "0.31"
+egui = "0.31"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"

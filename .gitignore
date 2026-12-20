@@ -1,0 +1,28 @@
+# Rust / Cargo build outputs
+/target/
+**/*.rs.bk
+*.pdb
+
+# Packaged installers & binaries (distribute via GitHub Releases)
+/BanCaiDat/
+*.exe
+*.msi
+*.zip
+
+# Author / private tools & local runtime data
+/CongCuTacGia/
+/keygen/
+/shots/
+state.json
+agent.json
+*.key
+*.pem
+.env
+.env.*
+
+# OS & IDE files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log

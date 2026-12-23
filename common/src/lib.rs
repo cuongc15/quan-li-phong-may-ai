@@ -5,10 +5,14 @@ pub mod capture;
 pub mod license;
 pub mod proto;
 
-pub const VERSION: &str = "16.7.0";
-pub const BUILD_DATE: &str = "16/12/2026";
+pub const VERSION: &str = "16.7.1";
+pub const BUILD_DATE: &str = "24/12/2026";
 /// Nhật ký phiên bản hiển thị tại mục Giới thiệu / Thông tin phiên bản (không gắn vào tên phần mềm).
 pub const RELEASE_CHANGELOG: &[(&str, &str)] = &[
+    (
+        "16.7.1",
+        "Khắc phục triệt để tình trạng tự văng máy trạm khỏi phòng máy: tách luồng giải mã Trình chiếu khỏi luồng TCP trên máy yếu, bổ sung nhịp sống 2 chiều (Ping 4s / Pong 10s), giới hạn write_timeout 15s + tự đóng socket cũ khi nối lại, gia hạn dung sai chớp mạng 60s và thêm thời gian ân hạn 18s trước khi ẩn máy ngoại tuyến.",
+    ),
     (
         "16.7.0",
         "Hỗ trợ Đa Cấp Học toàn diện (Tiểu học Khối 1–5, THCS Khối 6–9, THPT Khối 10–12, Đại học / Cao đẳng / Trung tâm Năm 1–4 & Chứng chỉ CNTT, và Liên cấp): bộ chọn cấp học 1 chạm trên thanh công cụ, Cài đặt và Trò chơi; tích hợp sẵn ngân hàng câu hỏi & mảnh ghép mẫu theo từng cấp; AI tạo đề và báo cáo hoạt động tự thích ứng theo cấp học & tên trường.",

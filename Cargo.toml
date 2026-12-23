@@ -4,7 +4,7 @@ resolver = "2"
 
 [package]
 name = "quan_li_phong_may"
-version = "16.7.0"
+version = "16.7.1"
 edition = "2021"
 license = "GPL-3.0-or-later"
 authors = ["Nguyễn Biên Cương - Giáo viên Tin học, Trường THCS Nguyễn Đôn, xã Sơn Tịnh, tỉnh Quảng Ngãi"]

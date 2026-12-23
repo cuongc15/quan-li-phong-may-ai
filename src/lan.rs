@@ -39,6 +39,7 @@ struct ClientQueues {
     ctrl: Sender<(ToAgent, Arc<Vec<u8>>)>,
     frame: SyncSender<(ToAgent, Vec<u8>)>,
     generation: u64,
+    shutdown_stream: Option<TcpStream>,
 }
 
 #[derive(Debug)]
@@ -616,8 +617,10 @@ fn handle_agent_connection(
     let peer_ip = stream.peer_addr().map(|a| a.ip().to_string()).unwrap_or_default();
     let _ = stream.set_nodelay(true);
     let _ = stream.set_read_timeout(Some(Duration::from_secs(20)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
     let Ok(mut w) = stream.try_clone() else { return };
     let Ok(r_raw) = stream.try_clone() else { return };
+    let shutdown_handle = stream.try_clone().ok();
     let mut r = BufReader::with_capacity(256 * 1024, r_raw);
 
     // Bước 1: Đọc Hello từ máy trạm
@@ -702,19 +705,25 @@ fn handle_agent_connection(
         return;
     }
 
-    // Mở luồng ghi riêng cho máy trạm này + heartbeat Ping mỗi 6s
+    // Mở luồng ghi riêng cho máy trạm này + heartbeat Ping mỗi 4s
+    // Nếu cùng station_id vừa mở kết nối mới, đóng ngay socket cũ để tránh 2 phiên song song đá nhau!
     let (ctrl_tx, ctrl_rx) = mpsc::channel::<(ToAgent, Arc<Vec<u8>>)>();
     let (frame_tx, frame_rx) = mpsc::sync_channel::<(ToAgent, Vec<u8>)>(2);
     {
         let mut map = clients.lock().unwrap_or_else(|e| e.into_inner());
-        map.insert(
+        if let Some(old) = map.insert(
             station_id.clone(),
             ClientQueues {
                 ctrl: ctrl_tx.clone(),
                 frame: frame_tx,
                 generation: gen_id,
+                shutdown_stream: shutdown_handle,
             },
-        );
+        ) {
+            if let Some(old_sock) = old.shutdown_stream {
+                let _ = old_sock.shutdown(std::net::Shutdown::Both);
+            }
+        }
     }
 
     let _ = ev_tx.send(ServerEvent::Connected {
@@ -733,6 +742,7 @@ fn handle_agent_connection(
                 match ctrl_rx.try_recv() {
                     Ok((m, b)) => {
                         if write_frame(&mut w, &m, b.as_slice()).is_err() {
+                            let _ = w.shutdown(std::net::Shutdown::Both);
                             return;
                         }
                     }
@@ -743,24 +753,46 @@ fn handle_agent_connection(
             match frame_rx.recv_timeout(Duration::from_millis(30)) {
                 Ok((m, b)) => {
                     if write_frame(&mut w, &m, &b).is_err() {
+                        let _ = w.shutdown(std::net::Shutdown::Both);
                         return;
                     }
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => return,
             }
-            if last_ping.elapsed() >= Duration::from_secs(6) {
+            if last_ping.elapsed() >= Duration::from_secs(4) {
                 last_ping = std::time::Instant::now();
                 if write_frame(&mut w, &ToAgent::Ping, &[]).is_err() {
+                    let _ = w.shutdown(std::net::Shutdown::Both);
                     return;
                 }
             }
         }
     });
 
-    // Vòng đọc dữ liệu từ máy trạm (bỏ qua an toàn gói tin lạ, timeout rộng 45s)
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(45)));
-    while let Ok((maybe_msg, bin)) = read_frame_tolerant::<_, ToTeacher>(&mut r) {
+    // Vòng đọc dữ liệu từ máy trạm (bỏ qua an toàn gói tin lạ; cho phép 1 lần gia hạn khi chớp mạng -> tổng 60s)
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
+    let mut idle_timeouts = 0u8;
+    loop {
+        let (maybe_msg, bin) = match read_frame_tolerant::<_, ToTeacher>(&mut r) {
+            Ok(v) => {
+                idle_timeouts = 0;
+                v
+            }
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                ) && idle_timeouts < 1 =>
+            {
+                idle_timeouts += 1;
+                if ctrl_tx.send((ToAgent::Ping, Arc::new(Vec::new()))).is_err() {
+                    break;
+                }
+                continue;
+            }
+            Err(_) => break,
+        };
         let Some(msg) = maybe_msg else {
             continue;
         };

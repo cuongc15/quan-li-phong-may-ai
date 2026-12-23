@@ -2403,7 +2403,7 @@ checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
 
 [[package]]
 name = "qlpm_agent"
-version = "16.7.0"
+version = "16.7.1"
 dependencies = [
  "image",
  "mac_address",
@@ -2418,7 +2418,7 @@ dependencies = [
 
 [[package]]
 name = "qlpm_common"
-version = "16.7.0"
+version = "16.7.1"
 dependencies = [
  "image",
  "serde",
@@ -2429,7 +2429,7 @@ dependencies = [
 
 [[package]]
 name = "qlpm_installer"
-version = "16.7.0"
+version = "16.7.1"
 dependencies = [
  "eframe",
  "egui",
@@ -2442,7 +2442,7 @@ dependencies = [
 
 [[package]]
 name = "quan_li_phong_may"
-version = "16.7.0"
+version = "16.7.1"
 dependencies = [
  "eframe",
  "egui",

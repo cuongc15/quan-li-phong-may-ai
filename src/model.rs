@@ -879,6 +879,8 @@ pub struct AppState {
     pub report_rt: crate::reports::ReportRuntimeState,
     pub remote_dir_entries: HashMap<String, Vec<DirEntry>>,
     pub known_profiles: HashMap<String, SavedStationProfile>,
+    /// Thời điểm (sim_clock) máy trạm tạm mất kết nối — giữ ân hạn 18s để chống văng khỏi phòng khi chớp mạng LAN.
+    pub offline_since: HashMap<String, f64>,
     pub exec_seq: u64,
     pub synced_map_sig: (usize, String, usize, usize, usize, bool),
     pub dirty_save: bool,
@@ -1199,6 +1201,7 @@ impl AppState {
             report_rt: crate::reports::ReportRuntimeState::new(),
             remote_dir_entries: HashMap::new(),
             known_profiles: HashMap::new(),
+            offline_since: HashMap::new(),
             exec_seq: 1,
             synced_map_sig: (usize::MAX, String::new(), 0, 0, 0, true),
             dirty_save: false,

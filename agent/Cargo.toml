@@ -1,6 +1,6 @@
 [package]
 name = "qlpm_agent"
-version = "16.7.0"
+version = "16.7.1"
 edition = "2021"
 license = "GPL-3.0-or-later"
 description = "Phần mềm máy trạm (học sinh) - Quản lí phòng máy"

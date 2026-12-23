@@ -218,26 +218,36 @@ impl eframe::App for LabConsoleApp {
         // Poll real LAN events from connected MayTram.exe workstations
         self.poll_real_lan(ctx);
 
-        // Tự động loại bỏ mọi máy ngoại tuyến nếu chế độ auto_remove_offline đang bật
+        // Tự động loại bỏ máy ngoại tuyến nếu auto_remove_offline đang bật — có thời gian ân hạn 18 giây
+        // để máy trạm chỉ chớp mạng hoặc tự nâng cấp/khởi động lại KHÔNG bị văng khỏi sơ đồ phòng máy.
         if self.state.settings.auto_remove_offline {
-            let mut pruned = false;
+            const OFFLINE_GRACE_SECS: f64 = 18.0;
+            let now_clk = self.state.sim_clock;
+            let mut to_prune: Vec<String> = Vec::new();
             for s in &self.state.stations {
                 if s.is_real_lan && !s.online {
-                    self.state.known_profiles.insert(
-                        s.id.clone(),
-                        model::SavedStationProfile {
-                            name: s.name.clone(),
-                            num: s.num,
-                            mac: s.mac.clone(),
-                            map_x: s.map_x,
-                            map_y: s.map_y,
-                        },
-                    );
-                    pruned = true;
+                    let since = *self.state.offline_since.entry(s.id.clone()).or_insert(now_clk);
+                    if now_clk - since >= OFFLINE_GRACE_SECS {
+                        self.state.known_profiles.insert(
+                            s.id.clone(),
+                            model::SavedStationProfile {
+                                name: s.name.clone(),
+                                num: s.num,
+                                mac: s.mac.clone(),
+                                map_x: s.map_x,
+                                map_y: s.map_y,
+                            },
+                        );
+                        to_prune.push(s.id.clone());
+                    }
                 }
             }
-            if pruned {
-                self.state.stations.retain(|s| !s.is_real_lan || s.online);
+            if !to_prune.is_empty() {
+                for id in &to_prune {
+                    self.state.offline_since.remove(id);
+                    self.state.selected.remove(id);
+                }
+                self.state.stations.retain(|s| !to_prune.contains(&s.id));
                 self.state.mark_dirty();
             }
         }
@@ -468,6 +478,7 @@ impl LabConsoleApp {
                             continue;
                         }
                     }
+                    self.state.offline_since.remove(&station_id);
                     self.state.agent_proto_revs.insert(station_id.clone(), info.proto_rev);
                     self.state.agent_versions.insert(station_id.clone(), info.version.clone());
                     if !info.cameras.is_empty() {
@@ -702,27 +713,15 @@ impl LabConsoleApp {
                     if self.state.camera_watch_station.as_deref() == Some(station_id.as_str()) {
                         self.state.camera_watch_station = None;
                     }
-                    if self.state.settings.auto_remove_offline {
-                        if let Some(pos) = self.state.stations.iter().position(|s| s.id == station_id) {
-                            let removed = self.state.stations.remove(pos);
-                            self.state.known_profiles.insert(
-                                station_id,
-                                model::SavedStationProfile {
-                                    name: removed.name.clone(),
-                                    num: removed.num,
-                                    mac: removed.mac,
-                                    map_x: removed.map_x,
-                                    map_y: removed.map_y,
-                                },
-                            );
-                            self.state.mark_dirty();
-                            self.state
-                                .toast(format!("{} đã ngắt kết nối — đã tự động loại bỏ khỏi phòng máy.", removed.name), false);
-                        }
-                    } else if let Some(st) = self.state.stations.iter_mut().find(|s| s.id == station_id) {
+                    if let Some(st) = self.state.stations.iter_mut().find(|s| s.id == station_id) {
                         st.online = false;
                         let n = st.name.clone();
-                        self.state.toast(format!("{n} đã ngắt kết nối."), true);
+                        self.state.offline_since.insert(station_id, self.state.sim_clock);
+                        if self.state.settings.auto_remove_offline {
+                            self.state.toast(format!("{n} tạm mất kết nối (đang chờ tự nối lại trong 18 giây)..."), false);
+                        } else {
+                            self.state.toast(format!("{n} đã ngắt kết nối."), true);
+                        }
                     }
                 }
                 ServerEvent::AuthRejected { ip, hostname } => {

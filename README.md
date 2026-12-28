@@ -3,6 +3,7 @@
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 [![Language: Rust](https://img.shields.io/badge/Language-Rust%202021-orange.svg)](https://www.rust-lang.org/)
 [![Platform: Windows 10/11](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6.svg)](#cài-đặt-nhanh)
+[![Ủng hộ tác giả](https://img.shields.io/badge/%E2%98%95-%E1%BB%A6ng%20h%E1%BB%99%20t%C3%A1c%20gi%E1%BA%A3-ff813f.svg)](#-ủng-hộ-tác-giả-mời-ly-cà-phê)
 
 **Quản lí phòng máy AI** là phần mềm mã nguồn mở điều khiển, giám sát và tổ chức dạy học trong phòng máy tính **qua mạng LAN nội bộ (không cần Internet)**, hỗ trợ đầy đủ **Đa Cấp Học** từ Tiểu học, THCS, THPT đến Đại học / Cao đẳng / Trung tâm Tin học và Liên cấp.
 
@@ -78,6 +79,21 @@ Các tệp kết quả sẽ nằm tại thư mục `target\release\`:
 ## Đóng góp mã nguồn
 
 Mọi đóng góp sửa lỗi, bổ sung bộ câu hỏi cho các môn học / cấp học khác hoặc cải tiến giao diện đều được hoan nghênh! Xem thêm hướng dẫn tại [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## ☕ Ủng hộ tác giả (Mời ly cà phê)
+
+Phần mềm **Quản lí phòng máy AI** được chia sẻ hoàn toàn miễn phí và mở mã nguồn theo giấy phép GNU GPLv3 cho cộng đồng giáo dục. Nếu phần mềm giúp ích cho công việc giảng dạy của thầy/cô và nhà trường, thầy/cô có thể mời tác giả một ly cà phê để tiếp thêm động lực duy trì và phát triển thêm nhiều tính năng mới:
+
+<p align="center">
+  <img src="assets/donate_qr.jpg" alt="Mã QR VietQR ủng hộ tác giả Nguyễn Biên Cương" width="280" />
+</p>
+
+<p align="center">
+  <b>NGUYEN BIEN CUONG</b> · <b>Agribank</b> (Chi nhánh H. Sơn Tịnh - Quảng Ngãi)<br/>
+  Số tài khoản: <code>4512215002890</code> (VietQR / NAPAS 24/7)
+</p>
+
+---
 
 ## Giấy phép
 

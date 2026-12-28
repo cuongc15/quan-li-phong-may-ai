@@ -13,6 +13,25 @@ use qlpm_common::proto::ToAgent;
 /// đảm bảo nâng cấp máy trạm từ máy chủ LUÔN thành công (chỉ ~2 MB, nhanh gấp 8 lần bộ cài đầy đủ và không bao giờ thiếu tệp hoặc lấy nhầm bản cũ).
 const EMBEDDED_AGENT_BYTES: &[u8] = include_bytes!("../target/release/MayTram.exe");
 
+/// Nhúng ảnh mã QR VietQR ủng hộ tác giả (hiển thị trong mục Giới thiệu phần mềm).
+const DONATE_QR_BYTES: &[u8] = include_bytes!("../assets/donate_qr.jpg");
+
+fn donate_qr_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<Option<egui::TextureHandle>>> =
+        std::sync::OnceLock::new();
+    let lock = CACHE.get_or_init(|| std::sync::Mutex::new(None));
+    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(tex) = guard.as_ref() {
+        return Some(tex.clone());
+    }
+    let img = image::load_from_memory(DONATE_QR_BYTES).ok()?.to_rgba8();
+    let size = [img.width() as usize, img.height() as usize];
+    let color_img = egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw());
+    let tex = ctx.load_texture("donate_qr_vietqr", color_img, egui::TextureOptions::LINEAR);
+    *guard = Some(tex.clone());
+    Some(tex)
+}
+
 pub fn find_setup_exe_binary() -> Option<std::path::PathBuf> {
     let mut candidates = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
@@ -3396,45 +3415,82 @@ pub fn draw_overlays(ctx: &egui::Context, state: &mut AppState) {
                     });
 
                 ui.add_space(8.0);
-                egui::Frame::NONE
-                    .fill(Color32::from_rgb(0xEF, 0xF6, 0xFF))
-                    .stroke(Stroke::new(1.5_f32, Color32::from_rgb(0x93, 0xC5, 0xFD)))
-                    .corner_radius(8.0)
-                    .inner_margin(12.0)
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.label(
-                            RichText::new("BẢN QUYỀN TÁC GIẢ")
-                                .size(11.5)
-                                .strong()
-                                .color(ACCENT),
-                        );
-                        ui.add_space(2.0);
-                        ui.label(
-                            RichText::new(qlpm_common::AUTHOR_NAME)
-                                .size(16.5)
-                                .strong()
-                                .color(BLUE3),
-                        );
-                        ui.label(
-                            RichText::new(qlpm_common::AUTHOR_ROLE)
-                                .size(13.0)
-                                .strong()
-                                .color(INK),
-                        );
-                        ui.label(
-                            RichText::new(qlpm_common::AUTHOR_SCHOOL)
-                                .size(12.5)
-                                .color(INK),
-                        );
-                        ui.add_space(4.0);
-                        ui.label(
-                            RichText::new("Giấy phép: Mã nguồn mở GNU GPLv3 — Miễn phí cho mọi trường học & cộng đồng giáo dục.")
-                                .size(12.0)
-                                .strong()
-                                .color(OK),
-                        );
+                ui.columns(2, |cols| {
+                    cols[0].vertical(|ui| {
+                        egui::Frame::NONE
+                            .fill(Color32::from_rgb(0xEF, 0xF6, 0xFF))
+                            .stroke(Stroke::new(1.5_f32, Color32::from_rgb(0x93, 0xC5, 0xFD)))
+                            .corner_radius(8.0)
+                            .inner_margin(12.0)
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(
+                                    RichText::new("BẢN QUYỀN TÁC GIẢ")
+                                        .size(11.5)
+                                        .strong()
+                                        .color(ACCENT),
+                                );
+                                ui.add_space(2.0);
+                                ui.label(
+                                    RichText::new(qlpm_common::AUTHOR_NAME)
+                                        .size(16.0)
+                                        .strong()
+                                        .color(BLUE3),
+                                );
+                                ui.label(
+                                    RichText::new(qlpm_common::AUTHOR_ROLE)
+                                        .size(12.5)
+                                        .strong()
+                                        .color(INK),
+                                );
+                                ui.label(
+                                    RichText::new(qlpm_common::AUTHOR_SCHOOL)
+                                        .size(12.0)
+                                        .color(INK),
+                                );
+                                ui.add_space(6.0);
+                                ui.label(
+                                    RichText::new("Giấy phép: Mã nguồn mở GNU GPLv3 — Miễn phí cho mọi trường học & cộng đồng giáo dục.")
+                                        .size(11.8)
+                                        .strong()
+                                        .color(OK),
+                                );
+                            });
                     });
+
+                    cols[1].vertical(|ui| {
+                        egui::Frame::NONE
+                            .fill(Color32::from_rgb(0xFF, 0xFB, 0xEB))
+                            .stroke(Stroke::new(1.5_f32, Color32::from_rgb(0xFD, 0xBA, 0x74)))
+                            .corner_radius(8.0)
+                            .inner_margin(10.0)
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.vertical_centered(|ui| {
+                                    ui.label(
+                                        RichText::new("☕ ỦNG HỘ TÁC GIẢ LY CÀ PHÊ")
+                                            .size(11.5)
+                                            .strong()
+                                            .color(Color32::from_rgb(0xB4, 0x53, 0x09)),
+                                    );
+                                    ui.add_space(4.0);
+                                    if let Some(tex) = donate_qr_texture(ctx) {
+                                        let sz = tex.size_vec2();
+                                        let h = 155.0_f32;
+                                        let w = if sz.y > 0.0 { h * (sz.x / sz.y) } else { 95.0 };
+                                        ui.add(egui::Image::new((tex.id(), egui::vec2(w, h))).corner_radius(6.0));
+                                    }
+                                    ui.add_space(3.0);
+                                    ui.label(
+                                        RichText::new("Agribank · 4512215002890 · NGUYEN BIEN CUONG")
+                                            .size(11.0)
+                                            .strong()
+                                            .color(INK),
+                                    );
+                                });
+                            });
+                    });
+                });
 
                 ui.add_space(8.0);
                 ui.label(RichText::new("Lịch sử phiên bản cập nhật:").strong().size(13.0).color(BLUE3));

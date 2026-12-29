@@ -5,10 +5,18 @@ pub mod capture;
 pub mod license;
 pub mod proto;
 
-pub const VERSION: &str = "16.7.1";
-pub const BUILD_DATE: &str = "24/12/2026";
+pub const VERSION: &str = "16.7.3";
+pub const BUILD_DATE: &str = "25/12/2026";
 /// Nhật ký phiên bản hiển thị tại mục Giới thiệu / Thông tin phiên bản (không gắn vào tên phần mềm).
 pub const RELEASE_CHANGELOG: &[(&str, &str)] = &[
+    (
+        "16.7.3",
+        "Tự động đặt tên & số thứ tự máy trạm trên máy giáo viên theo đúng tên máy tính (hostname, VD: may01..may36 tự xếp chuẩn 1..36), cố định cặp Tên máy ↔ IP đi kèm trong hồ sơ theo MAC (không còn sinh bản trùng khi đổi IP/đổi tên), hiển thị trực tiếp Tên máy · IP trên thẻ màn hình và bổ sung nút chuột phải 'Khóa cố định IP' gửi lệnh đặt IP tĩnh từ xa.",
+    ),
+    (
+        "16.7.2",
+        "Nâng cấp quyền Quản trị viên (RL HIGHEST) cho Máy trạm Học sinh: Bộ cài đặt yêu cầu quyền Administrator 1 lần lúc cài để đăng ký tác vụ tự khởi động quyền cao nhất (không bật UAC khi mở máy), giúp máy giáo viên điều khiển chuột/phím được cả cửa sổ hệ thống quyền Admin (Ethernet Properties, Task Manager, Device Manager) và chạy lệnh cấu hình IP / cài phần mềm từ xa không bị Windows UIPI chặn.",
+    ),
     (
         "16.7.1",
         "Khắc phục triệt để tình trạng tự văng máy trạm khỏi phòng máy: tách luồng giải mã Trình chiếu khỏi luồng TCP trên máy yếu, bổ sung nhịp sống 2 chiều (Ping 4s / Pong 10s), giới hạn write_timeout 15s + tự đóng socket cũ khi nối lại, gia hạn dung sai chớp mạng 60s và thêm thời gian ân hạn 18s trước khi ẩn máy ngoại tuyến.",

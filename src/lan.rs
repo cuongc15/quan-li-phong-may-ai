@@ -631,11 +631,15 @@ fn handle_agent_connection(
         info.ip = peer_ip;
     }
 
-    // Chống trùng machine_id khi phòng máy cài bằng bản Ghost / Bootrom (nhiều IP khác nhau báo cùng hostname + MAC ảo)
+    // Chống trùng machine_id khi phòng máy cài bằng bản Ghost / Bootrom (chỉ tách đuôi -ip- nếu ĐANG có 2 máy cùng online đồng thời)
     let raw_id = info.machine_id.trim().to_string();
     let station_id = if raw_id.is_empty() {
         format!("pc-{}", info.ip.replace('.', "-"))
     } else if !info.ip.is_empty() && info.ip != "127.0.0.1" {
+        let raw_active = clients
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(&raw_id);
         let mut rmap = ip_by_raw_id.lock().unwrap_or_else(|e| e.into_inner());
         match rmap.get(&raw_id) {
             None => {
@@ -643,6 +647,11 @@ fn handle_agent_connection(
                 raw_id
             }
             Some(first_ip) if first_ip == &info.ip => raw_id,
+            Some(_) if !raw_active => {
+                // Cùng 1 máy trạm vừa đổi sang IP mới (VD: chuyển sang IP tĩnh) -> cập nhật IP và giữ nguyên station_id gốc
+                rmap.insert(raw_id.clone(), info.ip.clone());
+                raw_id
+            }
             Some(_) => format!("{}-ip-{}", raw_id, info.ip.replace('.', "-")),
         }
     } else {

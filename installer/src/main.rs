@@ -576,6 +576,54 @@ fn cleanup_stop_tokens() {
     let _ = std::fs::remove_file(install_root().join(r"MayTram\stop.token"));
 }
 
+/// Đăng ký tác vụ Windows Task Scheduler chạy MayTram.exe ở quyền cao nhất (`RunLevel = Highest` / Administrator)
+/// mỗi khi đăng nhập mà không bật hộp thoại UAC, không giới hạn thời gian chạy (`PT0S`) và chạy cả khi dùng pin.
+fn register_elevated_logon_task(agent_exe: &Path) -> bool {
+    let esc = |s: &str| s.replace('\'', "''");
+    let exe_s = esc(&agent_exe.display().to_string());
+    let dir_s = esc(
+        &agent_exe
+            .parent()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default(),
+    );
+    let ps = format!(
+        "$ErrorActionPreference='Stop'; \
+         $u=[System.Security.Principal.WindowsIdentity]::GetCurrent().Name; \
+         $act=New-ScheduledTaskAction -Execute '{exe_s}' -WorkingDirectory '{dir_s}'; \
+         $trg=New-ScheduledTaskTrigger -AtLogOn -User $u; \
+         $pri=New-ScheduledTaskPrincipal -UserId $u -LogonType Interactive -RunLevel Highest; \
+         $set=New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Seconds 0) -MultipleInstances IgnoreNew; \
+         Register-ScheduledTask -TaskName 'QLPM_MayTram_Logon' -Action $act -Trigger $trg -Principal $pri -Settings $set -Force | Out-Null"
+    );
+    if hidden_cmd("powershell")
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+    {
+        return true;
+    }
+
+    let quoted = format!("\"{}\"", agent_exe.display());
+    hidden_cmd("schtasks")
+        .args([
+            "/Create",
+            "/TN",
+            "QLPM_MayTram_Logon",
+            "/TR",
+            &quoted,
+            "/SC",
+            "ONLOGON",
+            "/RL",
+            "HIGHEST",
+            "/F",
+        ])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn perform_install(
     role: InstallRole,
@@ -779,43 +827,63 @@ fn perform_install(
         // Đăng ký tự động khởi động cùng Windows khi đăng nhập (chỉ khi cài riêng Máy học sinh)
         if role == InstallRole::Student {
             let quoted = format!("\"{}\"", agent_exe.display());
-            let _ = hidden_cmd("reg")
-                .args([
-                    "add",
-                    r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
-                    "/v",
-                    "QLPM_MayTram",
-                    "/t",
-                    "REG_SZ",
-                    "/d",
-                    &quoted,
-                    "/f",
-                ])
-                .status();
             let startup = known_folder(
                 "Startup",
                 PathBuf::from(std::env::var("APPDATA").unwrap_or_default())
                     .join(r"Microsoft\Windows\Start Menu\Programs\Startup"),
             );
-            create_shortcut(
-                &startup.join("QLPM_MayTram.lnk"),
-                &agent_exe,
-                &agent_dir,
-                "Tự khởi động Máy trạm phòng máy",
-            );
-            let _ = hidden_cmd("schtasks")
-                .args([
-                    "/Create",
-                    "/TN",
-                    "QLPM_MayTram_Logon",
-                    "/TR",
-                    &quoted,
-                    "/SC",
-                    "ONLOGON",
-                    "/F",
-                ])
-                .status();
-            log.push("✔ Đã kích hoạt tự khởi động & chế độ tự bảo vệ Watchdog chống tắt ngang.".into());
+            let startup_lnk = startup.join("QLPM_MayTram.lnk");
+
+            // Ưu tiên đăng ký tác vụ Task Scheduler quyền cao nhất (RL HIGHEST) để điều khiển được cả cửa sổ Admin
+            // (Ethernet Properties, Task Manager...) và chạy lệnh đổi IP / cài phần mềm từ xa không bị UIPI chặn.
+            if register_elevated_logon_task(&agent_exe) {
+                // Xóa khóa Run & Startup quyền thường cũ để tránh bản quyền thường khởi động trước giành mất mutex single_instance!
+                let _ = hidden_cmd("reg")
+                    .args([
+                        "delete",
+                        r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+                        "/v",
+                        "QLPM_MayTram",
+                        "/f",
+                    ])
+                    .status();
+                let _ = std::fs::remove_file(&startup_lnk);
+                log.push("✔ Đã kích hoạt tự khởi động quyền Quản trị viên (RL HIGHEST — hỗ trợ điều khiển cửa sổ Admin & lệnh hệ thống) + Watchdog.".into());
+            } else {
+                // Dự phòng khi không có quyền Quản trị viên: dùng tự khởi động quyền thường
+                let _ = hidden_cmd("reg")
+                    .args([
+                        "add",
+                        r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+                        "/v",
+                        "QLPM_MayTram",
+                        "/t",
+                        "REG_SZ",
+                        "/d",
+                        &quoted,
+                        "/f",
+                    ])
+                    .status();
+                create_shortcut(
+                    &startup_lnk,
+                    &agent_exe,
+                    &agent_dir,
+                    "Tự khởi động Máy trạm phòng máy",
+                );
+                let _ = hidden_cmd("schtasks")
+                    .args([
+                        "/Create",
+                        "/TN",
+                        "QLPM_MayTram_Logon",
+                        "/TR",
+                        &quoted,
+                        "/SC",
+                        "ONLOGON",
+                        "/F",
+                    ])
+                    .status();
+                log.push("⚠ Không thể đăng ký quyền Quản trị viên; đã chuyển sang tự khởi động quyền thường + Watchdog.".into());
+            }
         }
         if create_desktop_icon {
             let hs_lnk = desktop.join("Máy trạm phòng máy.lnk");

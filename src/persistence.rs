@@ -94,12 +94,22 @@ pub fn exports_dir() -> PathBuf {
 pub fn save_state(state: &AppState) -> Result<(), String> {
     let mut known_profiles = state.known_profiles.clone();
     for s in state.stations.iter().filter(|s| s.is_real_lan) {
+        let prev_fixed = known_profiles
+            .get(&s.id)
+            .map(|p| p.fixed_ip.clone())
+            .unwrap_or_default();
+        let fixed_ip = if crate::model::is_valid_lan_ip(&s.ip) {
+            s.ip.clone()
+        } else {
+            prev_fixed
+        };
         known_profiles.insert(
             s.id.clone(),
             SavedStationProfile {
                 name: s.name.clone(),
                 num: s.num,
                 mac: s.mac.clone(),
+                fixed_ip,
                 map_x: s.map_x,
                 map_y: s.map_y,
             },
@@ -161,11 +171,16 @@ pub fn load_state_into(state: &mut AppState) -> bool {
     state.policy = data.policy;
     state.known_profiles = data.known_profiles;
     for mut rs in data.real_stations.into_iter().rev() {
-        // Ghi nhớ hồ sơ tên máy & địa chỉ MAC để khi máy bật lại hoặc gọi Wake-on-LAN vẫn dùng được
+        // Ghi nhớ hồ sơ tên máy, IP cố định & địa chỉ MAC để khi máy bật lại hoặc gọi Wake-on-LAN vẫn dùng được
         state.known_profiles.entry(rs.id.clone()).or_insert(SavedStationProfile {
             name: rs.name.clone(),
             num: rs.num,
             mac: rs.mac.clone(),
+            fixed_ip: if crate::model::is_valid_lan_ip(&rs.ip) {
+                rs.ip.clone()
+            } else {
+                String::new()
+            },
             map_x: rs.map_x,
             map_y: rs.map_y,
         });

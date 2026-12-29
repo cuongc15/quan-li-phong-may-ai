@@ -228,12 +228,24 @@ impl eframe::App for LabConsoleApp {
                 if s.is_real_lan && !s.online {
                     let since = *self.state.offline_since.entry(s.id.clone()).or_insert(now_clk);
                     if now_clk - since >= OFFLINE_GRACE_SECS {
+                        let prev_fixed = self
+                            .state
+                            .known_profiles
+                            .get(&s.id)
+                            .map(|p| p.fixed_ip.clone())
+                            .unwrap_or_default();
+                        let fixed_ip = if model::is_valid_lan_ip(&s.ip) {
+                            s.ip.clone()
+                        } else {
+                            prev_fixed
+                        };
                         self.state.known_profiles.insert(
                             s.id.clone(),
                             model::SavedStationProfile {
                                 name: s.name.clone(),
                                 num: s.num,
                                 mac: s.mac.clone(),
+                                fixed_ip,
                                 map_x: s.map_x,
                                 map_y: s.map_y,
                             },
@@ -500,19 +512,103 @@ impl LabConsoleApp {
                             }
                         }
                     }
-                    if let Some(st) = self.state.stations.iter_mut().find(|s| s.id == station_id) {
+                    let clean_host = info.hostname.trim().to_string();
+                    let norm_mac = info.mac.trim().to_uppercase();
+                    // Tìm hồ sơ cũ theo station_id hoặc theo MAC (khi máy vừa đổi tên Windows hoặc đổi IP tĩnh)
+                    let saved_prof = self.state.known_profiles.get(&station_id).cloned().or_else(|| {
+                        if norm_mac.is_empty() {
+                            None
+                        } else {
+                            self.state
+                                .known_profiles
+                                .values()
+                                .find(|p| p.mac.trim().eq_ignore_ascii_case(&norm_mac))
+                                .cloned()
+                        }
+                    });
+                    // Tự động đặt tên máy trạm theo đúng tên máy tính (hostname) và tự trích số thứ tự (may01 -> 1)
+                    let resolved_name = if !clean_host.is_empty() {
+                        clean_host.clone()
+                    } else if let Some(p) = &saved_prof {
+                        p.name.clone()
+                    } else {
+                        String::new()
+                    };
+                    let resolved_fixed_ip = if model::is_valid_lan_ip(&info.ip) {
+                        info.ip.clone()
+                    } else {
+                        saved_prof
+                            .as_ref()
+                            .map(|p| p.fixed_ip.clone())
+                            .unwrap_or_default()
+                    };
+                    // Dọn các hồ sơ trùng MAC nhưng khác station_id cũ để giữ bảng cố định Tên + IP luôn sạch
+                    if !norm_mac.is_empty() {
+                        let stale_keys: Vec<String> = self
+                            .state
+                            .known_profiles
+                            .iter()
+                            .filter(|(k, p)| *k != &station_id && p.mac.trim().eq_ignore_ascii_case(&norm_mac))
+                            .map(|(k, _)| k.clone())
+                            .collect();
+                        for sk in stale_keys {
+                            self.state.known_profiles.remove(&sk);
+                        }
+                    }
+
+                    let existing_idx = self
+                        .state
+                        .stations
+                        .iter()
+                        .position(|s| s.id == station_id)
+                        .or_else(|| {
+                            if norm_mac.is_empty() {
+                                None
+                            } else {
+                                self.state
+                                    .stations
+                                    .iter()
+                                    .position(|s| s.is_real_lan && s.mac.trim().eq_ignore_ascii_case(&norm_mac))
+                            }
+                        });
+
+                    if let Some(eidx) = existing_idx {
+                        let st = &mut self.state.stations[eidx];
+                        st.id = station_id.clone();
                         st.online = true;
                         st.is_real_lan = true;
-                        st.ip = info.ip;
+                        if !resolved_name.is_empty() {
+                            st.name = resolved_name.clone();
+                        }
+                        if let Some(n) = model::extract_station_num_from_name(&st.name) {
+                            st.num = n;
+                        }
+                        st.ip = info.ip.clone();
                         if !info.mac.is_empty() {
-                            st.mac = info.mac;
+                            st.mac = info.mac.clone();
                         }
                         st.os_info = info.os;
                         st.cpu_model = info.cpu;
                         st.ram_gb = info.ram_gb;
+                        let prof_name = st.name.clone();
+                        let prof_num = st.num;
+                        let prof_mac = st.mac.clone();
+                        let prof_x = st.map_x;
+                        let prof_y = st.map_y;
+                        self.state.known_profiles.insert(
+                            station_id.clone(),
+                            model::SavedStationProfile {
+                                name: prof_name,
+                                num: prof_num,
+                                mac: prof_mac,
+                                fixed_ip: resolved_fixed_ip,
+                                map_x: prof_x,
+                                map_y: prof_y,
+                            },
+                        );
+                        self.state.mark_dirty();
                     } else {
                         let real_cnt = self.state.stations.iter().filter(|s| s.is_real_lan).count();
-                        let saved_prof = self.state.known_profiles.get(&station_id).cloned();
                         let cols = self.state.view_opts.map_cols.max(2);
                         let (mut mx, mut my) = if let Some(p) = &saved_prof {
                             (p.map_x, p.map_y)
@@ -529,31 +625,21 @@ impl LabConsoleApp {
                             mx = p.0;
                             my = p.1;
                         }
-                        let num = saved_prof.as_ref().map(|p| p.num).unwrap_or((real_cnt + 1) as u32);
-                        let sname = if let Some(p) = &saved_prof {
-                            p.name.clone()
+                        let sname = if !resolved_name.is_empty() {
+                            resolved_name
                         } else {
-                            let name_taken = !info.hostname.is_empty()
-                                && self
-                                    .state
-                                    .stations
-                                    .iter()
-                                    .any(|s| s.is_real_lan && s.name.eq_ignore_ascii_case(&info.hostname));
-                            if info.hostname.is_empty() {
-                                format!("MÁY {:02}", num)
-                            } else if name_taken {
-                                let tail = info.ip.split('.').next_back().unwrap_or(&info.ip);
-                                format!("MÁY {:02} (.{tail})", num)
-                            } else {
-                                info.hostname.clone()
-                            }
+                            format!("MÁY {:02}", real_cnt + 1)
                         };
+                        let num = model::extract_station_num_from_name(&sname)
+                            .or_else(|| saved_prof.as_ref().map(|p| p.num))
+                            .unwrap_or((real_cnt + 1) as u32);
                         self.state.known_profiles.insert(
                             station_id.clone(),
                             model::SavedStationProfile {
                                 name: sname.clone(),
                                 num,
                                 mac: info.mac.clone(),
+                                fixed_ip: resolved_fixed_ip,
                                 map_x: mx,
                                 map_y: my,
                             },
@@ -594,6 +680,7 @@ impl LabConsoleApp {
                                 installed_apps: vec![],
                             },
                         );
+                        self.state.mark_dirty();
                     }
                     // Đồng bộ cấu hình chặn ứng dụng, chặn web & chính sách xuống máy trạm vừa kết nối
                     let blk_apps: Vec<String> = self

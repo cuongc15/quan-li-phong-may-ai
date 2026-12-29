@@ -55,11 +55,13 @@ fn main() {
     ui::set_dpi_aware();
 
     let cfg = state::AgentConfig::load();
+    let elevated = is_running_elevated();
     state::log(&format!(
-        "Khởi động máy trạm v{} (mã phòng đã cấu hình, máy chủ: {}, bảo vệ: {})",
+        "Khởi động máy trạm v{} (mã phòng đã cấu hình, máy chủ: {}, bảo vệ: {}, quyền: {})",
         qlpm_common::VERSION,
         if cfg.server.is_empty() { "tự tìm" } else { &cfg.server },
-        if cfg.watchdog_enabled { "bật" } else { "tắt" }
+        if cfg.watchdog_enabled { "bật" } else { "tắt" },
+        if elevated { "Quản trị viên (Admin)" } else { "Người dùng thường" }
     ));
 
     actions::start_background_workers(cfg.clone());
@@ -268,22 +270,42 @@ fn perform_self_upgrade_apply(raw_args: &[String]) {
         let _ = std::fs::write(state::data_dir().join("agent.json"), &json);
     }
 
-    // Cập nhật khóa tự khởi động cùng Windows trỏ tới bản mới
+    // Cập nhật tự khởi động cùng Windows trỏ tới bản mới:
+    // Nếu tiến trình nâng cấp đang có quyền Quản trị viên, cập nhật tác vụ Task Scheduler (RL HIGHEST)
+    // và xóa khóa Run/Startup quyền thường cũ để không tranh chấp mutex khi đăng nhập lại.
     let quoted = format!("\"{}\"", launch_exe.display());
-    let _ = std::process::Command::new("reg")
-        .creation_flags(CREATE_NO_WINDOW)
-        .args([
-            "add",
-            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
-            "/v",
-            "QLPM_MayTram",
-            "/t",
-            "REG_SZ",
-            "/d",
-            &quoted,
-            "/f",
-        ])
-        .status();
+    if register_elevated_logon_task(&launch_exe) {
+        let _ = std::process::Command::new("reg")
+            .creation_flags(CREATE_NO_WINDOW)
+            .args([
+                "delete",
+                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+                "/v",
+                "QLPM_MayTram",
+                "/f",
+            ])
+            .status();
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            let startup_lnk = PathBuf::from(appdata)
+                .join(r"Microsoft\Windows\Start Menu\Programs\Startup\QLPM_MayTram.lnk");
+            let _ = std::fs::remove_file(startup_lnk);
+        }
+    } else {
+        let _ = std::process::Command::new("reg")
+            .creation_flags(CREATE_NO_WINDOW)
+            .args([
+                "add",
+                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+                "/v",
+                "QLPM_MayTram",
+                "/t",
+                "REG_SZ",
+                "/d",
+                &quoted,
+                "/f",
+            ])
+            .status();
+    }
 
     // Chỉ xóa stop.token SAU KHI tiến trình cũ đã thoát hẳn và bản mới đã ghi xong
     for tf in token_files {
@@ -298,6 +320,79 @@ fn perform_self_upgrade_apply(raw_args: &[String]) {
         launch_cmd.current_dir(dir);
     }
     let _ = launch_cmd.spawn();
+}
+
+fn is_running_elevated() -> bool {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    Command::new("net")
+        .creation_flags(CREATE_NO_WINDOW)
+        .arg("session")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+fn register_elevated_logon_task(agent_exe: &std::path::Path) -> bool {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let esc = |s: &str| s.replace('\'', "''");
+    let exe_s = esc(&agent_exe.display().to_string());
+    let dir_s = esc(
+        &agent_exe
+            .parent()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default(),
+    );
+    let ps = format!(
+        "$ErrorActionPreference='Stop'; \
+         $u=[System.Security.Principal.WindowsIdentity]::GetCurrent().Name; \
+         $act=New-ScheduledTaskAction -Execute '{exe_s}' -WorkingDirectory '{dir_s}'; \
+         $trg=New-ScheduledTaskTrigger -AtLogOn -User $u; \
+         $pri=New-ScheduledTaskPrincipal -UserId $u -LogonType Interactive -RunLevel Highest; \
+         $set=New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Seconds 0) -MultipleInstances IgnoreNew; \
+         Register-ScheduledTask -TaskName 'QLPM_MayTram_Logon' -Action $act -Trigger $trg -Principal $pri -Settings $set -Force | Out-Null"
+    );
+    if Command::new("powershell")
+        .creation_flags(CREATE_NO_WINDOW)
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+    {
+        return true;
+    }
+
+    let quoted = format!("\"{}\"", agent_exe.display());
+    Command::new("schtasks")
+        .creation_flags(CREATE_NO_WINDOW)
+        .args([
+            "/Create",
+            "/TN",
+            "QLPM_MayTram_Logon",
+            "/TR",
+            &quoted,
+            "/SC",
+            "ONLOGON",
+            "/RL",
+            "HIGHEST",
+            "/F",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
 }
 
 fn run_watchdog() {

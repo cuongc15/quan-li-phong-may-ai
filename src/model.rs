@@ -466,13 +466,57 @@ fn default_auto_remove_offline() -> bool {
     true
 }
 
+/// Kiểm tra địa chỉ IPv4 có phải IP mạng LAN hợp lệ (không phải localhost / APIPA `169.254.x.x`).
+pub fn is_valid_lan_ip(ip: &str) -> bool {
+    let s = ip.trim();
+    !s.is_empty() && s != "127.0.0.1" && s != "0.0.0.0" && !s.starts_with("169.254.")
+}
+
+/// Trích số thứ tự (1..=999) từ tên máy tính chuẩn phòng máy (VD: `may01`, `MAY32`, `MÁY 05`, `PC12`, `HS08`, `MT24`).
+/// Không khớp nhầm các tên ngẫu nhiên như `DESKTOP-31VC24B`.
+pub fn extract_station_num_from_name(name: &str) -> Option<u32> {
+    let t = name.trim();
+    if t.is_empty() {
+        return None;
+    }
+    let low = t.to_lowercase();
+    let rest = if let Some(r) = low.strip_prefix("máy") {
+        r
+    } else if let Some(r) = low.strip_prefix("may") {
+        r
+    } else if let Some(r) = low.strip_prefix("pc") {
+        r
+    } else if let Some(r) = low.strip_prefix("hs") {
+        r
+    } else if let Some(r) = low.strip_prefix("mt") {
+        r
+    } else if let Some(r) = low.strip_prefix("station") {
+        r
+    } else if let Some(r) = low.strip_prefix("lab") {
+        r
+    } else {
+        return None;
+    };
+    let digits = rest.trim_start_matches(|c: char| c == ' ' || c == '-' || c == '_' || c == '.');
+    if !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()) {
+        if let Ok(n) = digits.parse::<u32>() {
+            if (1..=999).contains(&n) {
+                return Some(n);
+            }
+        }
+    }
+    None
+}
+
 /// Hồ sơ lưu ngầm của máy trạm từng kết nối (để khi tự động gỡ máy ngoại tuyến khỏi màn hình,
-/// lúc máy đó bật lại vẫn nhớ đúng Tên máy, vị trí bàn và địa chỉ MAC cho Wake-on-LAN).
+/// lúc máy đó bật lại vẫn nhớ đúng Tên máy, IP cố định đi kèm, vị trí bàn và địa chỉ MAC cho Wake-on-LAN).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SavedStationProfile {
     pub name: String,
     pub num: u32,
     pub mac: String,
+    #[serde(default)]
+    pub fixed_ip: String,
     pub map_x: f32,
     pub map_y: f32,
 }

@@ -440,10 +440,15 @@ fn draw_camera_wall(ui: &mut Ui, state: &mut AppState) {
                             3.8,
                             if st.online { ONLINE_DOT } else { Color32::from_rgb(0x64, 0x74, 0x8B) },
                         );
-                        let label_line = if st.student_name.is_empty() {
-                            st.name.clone()
+                        let ip_tag = if st.ip.is_empty() {
+                            String::new()
                         } else {
-                            format!("{} · {}", st.name, st.student_name)
+                            format!(" ({})", st.ip)
+                        };
+                        let label_line = if st.student_name.is_empty() {
+                            format!("{}{}", st.name, ip_tag)
+                        } else {
+                            format!("{}{} · {}", st.name, ip_tag, st.student_name)
                         };
                         let clip_lbl: String = label_line.chars().take((tw / 7.0) as usize).collect();
                         p.text(
@@ -762,11 +767,24 @@ fn draw_station_grid(ui: &mut Ui, state: &mut AppState) {
                             );
                         }
 
-                        // Station name pill overlapping bottom border (style.css .st .nm)
-                        let pill_w = 88.0;
+                        // Station name + fixed IP pill overlapping bottom border
+                        let pill_label = if !st.ip.is_empty() {
+                            if tw >= 190.0 {
+                                format!("{} · {}", st.name, st.ip)
+                            } else {
+                                let tail = st.ip.split('.').next_back().unwrap_or(&st.ip);
+                                format!("{} (.{tail})", st.name)
+                            }
+                        } else {
+                            st.name.clone()
+                        };
+                        let max_pill_w = (tw - 6.0).max(96.0);
+                        let est_w = (pill_label.chars().count() as f32 * 6.0 + 26.0).clamp(92.0, max_pill_w);
+                        let max_chars = ((est_w - 22.0) / 5.8).max(8.0) as usize;
+                        let clip_pill: String = pill_label.chars().take(max_chars).collect();
                         let pill_rect = Rect::from_center_size(
                             Pos2::new(screen_rect.center().x, screen_rect.max.y + 3.0),
-                            Vec2::new(pill_w, 18.0),
+                            Vec2::new(est_w, 18.0),
                         );
                         p.rect_filled(
                             pill_rect,
@@ -780,15 +798,15 @@ fn draw_station_grid(ui: &mut Ui, state: &mut AppState) {
                             StrokeKind::Inside,
                         );
                         p.circle_filled(
-                            Pos2::new(pill_rect.min.x + 10.0, pill_rect.center().y),
+                            Pos2::new(pill_rect.min.x + 9.0, pill_rect.center().y),
                             3.5,
                             if st.online { ONLINE_DOT } else { Color32::from_rgb(0x94, 0xA3, 0xB8) },
                         );
                         p.text(
-                            Pos2::new(pill_rect.min.x + 18.0, pill_rect.center().y),
+                            Pos2::new(pill_rect.min.x + 17.0, pill_rect.center().y),
                             Align2::LEFT_CENTER,
-                            &st.name,
-                            FontId::proportional(11.0),
+                            &clip_pill,
+                            FontId::proportional(10.5),
                             INK,
                         );
 
@@ -878,6 +896,12 @@ fn draw_station_grid(ui: &mut Ui, state: &mut AppState) {
                             if ui.button("Đổi tên máy / học sinh...").clicked() {
                                 ctx_action = Some((sid.clone(), "rename"));
                                 ui.close_menu();
+                            }
+                            if st.online && crate::model::is_valid_lan_ip(&st.ip) {
+                                if ui.button(format!("📌 Khóa cố định IP ({}) cho máy này", st.ip)).clicked() {
+                                    ctx_action = Some((sid.clone(), "pin_static_ip"));
+                                    ui.close_menu();
+                                }
                             }
                             if ui.button("Phần cứng & thông tin máy").clicked() {
                                 ctx_action = Some((sid.clone(), "tech"));
@@ -1012,6 +1036,47 @@ fn apply_station_context_action(state: &mut AppState, sid: &str, act: &str) {
         "rename" => {
             let stu = state.stations[idx].student_name.clone();
             state.rename_modal = Some((sid.to_string(), name, stu));
+        }
+        "pin_static_ip" => {
+            let ip = state.stations[idx].ip.clone();
+            if !crate::model::is_valid_lan_ip(&ip) {
+                state.toast(format!("IP '{ip}' của {name} không hợp lệ để khóa tĩnh."), true);
+            } else {
+                let st_id = state.stations[idx].id.clone();
+                let st_num = state.stations[idx].num;
+                let st_mac = state.stations[idx].mac.clone();
+                let st_x = state.stations[idx].map_x;
+                let st_y = state.stations[idx].map_y;
+                state.known_profiles.insert(
+                    st_id.clone(),
+                    crate::model::SavedStationProfile {
+                        name: name.clone(),
+                        num: st_num,
+                        mac: st_mac,
+                        fixed_ip: ip.clone(),
+                        map_x: st_x,
+                        map_y: st_y,
+                    },
+                );
+                state.mark_dirty();
+                // Gửi lệnh khóa IP tĩnh trực tiếp xuống máy học sinh (áp dụng ngay nếu MayTram chạy quyền Admin)
+                let ps = format!(
+                    "powershell -NoProfile -ExecutionPolicy Bypass -Command \"\
+                     $nic=Get-NetAdapter -Physical | Where-Object {{ $_.Status -eq 'Up' -and $_.InterfaceDescription -notmatch 'Wi-Fi|Wireless|Virtual|Loopback|Bluetooth' }} | Select-Object -First 1; \
+                     if(-not $nic){{ $nic=Get-NetAdapter | Where-Object {{ $_.Status -eq 'Up' }} | Select-Object -First 1 }}; \
+                     if(-not $nic){{ Write-Output 'LOI: Khong tim thay card LAN'; exit 2 }}; \
+                     $cfg=Get-NetIPConfiguration -InterfaceIndex $nic.ifIndex -ErrorAction SilentlyContinue; \
+                     $gw=$cfg.IPv4DefaultGateway.NextHop; if(-not $gw){{ $gw='192.168.1.1' }}; \
+                     & netsh interface ipv4 set address ('name='+$nic.Name) source=static address={ip} mask=255.255.255.0 gateway=$gw gwmetric=1; \
+                     & netsh interface ipv4 set dnsservers ('name='+$nic.Name) source=static address=116.97.90.124 register=primary validate=no; \
+                     & netsh interface ipv4 add dnsservers ('name='+$nic.Name) address=8.8.8.8 index=2 validate=no; \
+                     Write-Output 'OK: Da khoa IP tinh {ip}'\""
+                );
+                let exec_id = state.exec_seq;
+                state.exec_seq += 1;
+                state.dispatch_cmd(vec![st_id], ToAgent::Exec { id: exec_id, command: ps });
+                state.toast(format!("📌 Đã cố định tên '{name}' ↔ IP '{ip}' và gửi lệnh khóa IP tĩnh xuống máy trạm."), false);
+            }
         }
         "install_app" => {
             state.selected.clear();
@@ -1808,7 +1873,7 @@ fn draw_classroom_map(ui: &mut Ui, state: &mut AppState) {
                     (3.0 * zoom).max(2.0),
                     if st.online { ONLINE_DOT } else { Color32::from_rgb(0x94, 0xA3, 0xB8) },
                 );
-                let clip_nm: String = st.name.chars().take(9).collect();
+                let clip_nm: String = st.name.chars().take(15).collect();
                 p.text(
                     Pos2::new(tag_r.min.x + 11.0 * zoom, tag_r.center().y),
                     Align2::LEFT_CENTER,

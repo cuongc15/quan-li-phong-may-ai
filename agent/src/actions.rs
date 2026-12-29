@@ -405,8 +405,15 @@ fn safe_name(name: &str) -> String {
 }
 
 fn open_path(target: &str, args: &str) -> std::io::Result<()> {
+    let clean = target.trim().replace('"', "");
+    if clean.starts_with("http://") || clean.starts_with("https://") {
+        let ps = format!("Start-Process -FilePath '{}'", clean.replace('\'', "''"));
+        let mut c = hidden("powershell");
+        c.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps]);
+        return c.spawn().map(|_| ());
+    }
     let mut c = hidden("cmd");
-    c.raw_arg(format!("/c start \"\" \"{}\" {}", target.replace('"', ""), args));
+    c.raw_arg(format!("/c start \"\" \"{}\" {}", clean, args));
     c.spawn().map(|_| ())
 }
 

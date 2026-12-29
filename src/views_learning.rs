@@ -173,9 +173,457 @@ pub fn draw_teach_tab(ui: &mut Ui, state: &mut AppState) {
 }
 
 /// ================= TAB TRẮC NGHIỆM & BÌNH CHỌN =================
+fn open_local_browser_url(url: &str) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let ps = format!("Start-Process -FilePath '{}'", url.replace('\'', "''"));
+        let _ = std::process::Command::new("powershell")
+            .creation_flags(CREATE_NO_WINDOW)
+            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps])
+            .spawn();
+    }
+}
+
+/// ================= PHÒNG THI AI NỘI BỘ (GIÁO VIÊN THỜI ĐẠI AI · LAN) =================
+fn draw_lan_exam_portal(ui: &mut Ui, state: &mut AppState) {
+    let exams = state.exam_web.exam_summaries();
+    if state.lan_exam_selected_id.is_empty() || !exams.iter().any(|e| e.id == state.lan_exam_selected_id) {
+        if let Some(first) = exams.first() {
+            state.lan_exam_selected_id = first.id.clone();
+        } else {
+            state.lan_exam_selected_id.clear();
+        }
+    }
+
+    let teacher_display = if state.settings.teacher_account.trim().is_empty()
+        || state.settings.teacher_account.eq_ignore_ascii_case("giaovien")
+    {
+        "Giáo viên Phòng máy".to_string()
+    } else {
+        state.settings.teacher_account.clone()
+    };
+    let school_display = state.settings.school_name.clone();
+    let active_class_name = state
+        .classes
+        .get(state.active_class_idx)
+        .map(|c| c.name.clone())
+        .unwrap_or_default();
+
+    ui.add_space(6.0);
+    // Thanh điều khiển nhanh cho Giáo viên
+    card_frame().show(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add(
+                    egui::Button::new(RichText::new("📝 Tạo / Nạp đề thi (Word .docx / PDF / Văn bản)").strong().color(Color32::WHITE))
+                        .fill(ACCENT),
+                )
+                .clicked()
+            {
+                let u = state.exam_web.teacher_url("create_exam", &teacher_display, &school_display);
+                open_local_browser_url(&u);
+                state.toast("Đã mở trình tạo đề 'Giáo viên thời đại AI' trên trình duyệt!", false);
+            }
+
+            if ui
+                .add(
+                    egui::Button::new(RichText::new("📊 Quản lí đề, Chấm tự luận & Xuất Excel").strong().color(Color32::WHITE))
+                        .fill(BLUE2),
+                )
+                .clicked()
+            {
+                let u = state.exam_web.teacher_url("manage_exams", &teacher_display, &school_display);
+                open_local_browser_url(&u);
+                state.toast("Đã mở trang Quản lí đề & Bảng điểm trên trình duyệt!", false);
+            }
+
+            if ui
+                .add(
+                    egui::Button::new(RichText::new("🌐 Mở Cổng vào thi trên máy học sinh").strong().color(Color32::WHITE))
+                        .fill(AMBER),
+                )
+                .clicked()
+            {
+                let targets = state.target_station_indices();
+                if targets.is_empty() {
+                    state.toast("Chưa có máy học sinh nào đang trực tuyến để phát cổng thi!", true);
+                } else {
+                    let host_ip = state.local_ip.clone();
+                    let period = state.lan_exam_period.clone();
+                    let block_usb = state.lan_exam_block_usb;
+                    let mut pushed = 0usize;
+                    let mut target_ids: Vec<String> = Vec::new();
+                    for idx in targets {
+                        let sid = state.stations[idx].id.clone();
+                        let sname = state.stations[idx].name.clone();
+                        let stu = state.stations[idx].student_name.clone();
+                        let url = state.exam_web.make_launch_url(
+                            &host_ip,
+                            None,
+                            &sname,
+                            &stu,
+                            &active_class_name,
+                            &period,
+                        );
+                        state.dispatch_cmd(
+                            vec![sid.clone()],
+                            ToAgent::Run {
+                                program: url,
+                                args: String::new(),
+                            },
+                        );
+                        target_ids.push(sid);
+                        pushed += 1;
+                    }
+                    if block_usb && !target_ids.is_empty() {
+                        state.dispatch_cmd(target_ids, ToAgent::SetUsbLock { locked: true });
+                    }
+                    state.toast(
+                        format!("🌐 Đã mở Cổng vào thi LAN (http://{}:{}) trên {} máy học sinh!", state.local_ip, state.exam_web.port, pushed),
+                        false,
+                    );
+                }
+            }
+        });
+
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Tiết học:").strong().size(12.0));
+            egui::ComboBox::from_id_salt("lan_exam_period")
+                .selected_text(&state.lan_exam_period)
+                .width(80.0)
+                .show_ui(ui, |ui| {
+                    for p in ["Tiết 1", "Tiết 2", "Tiết 3", "Tiết 4", "Tiết 5", "Tiết 6", "Tiết 7", "Tiết 8"] {
+                        ui.selectable_value(&mut state.lan_exam_period, p.to_string(), p);
+                    }
+                });
+            ui.checkbox(&mut state.lan_exam_block_usb, "Tự khóa USB khi phát đề");
+            ui.separator();
+
+            // Chuyển nhanh 1 bộ câu hỏi từ Ngân hàng câu hỏi sẵn có sang Phòng thi LAN
+            if !state.quizzes.is_empty() {
+                let q_idx = state.selected_quiz_idx.min(state.quizzes.len() - 1);
+                let q_title = state.quizzes[q_idx].title.clone();
+                ui.label(RichText::new("Chuyển nhanh từ Ngân hàng:").size(12.0).color(MUTED));
+                egui::ComboBox::from_id_salt("lan_import_qz")
+                    .selected_text(q_title.chars().take(28).collect::<String>())
+                    .width(190.0)
+                    .show_ui(ui, |ui| {
+                        for (i, qz) in state.quizzes.iter().enumerate() {
+                            ui.selectable_value(&mut state.selected_quiz_idx, i, &qz.title);
+                        }
+                    });
+                ui.add(
+                    egui::DragValue::new(&mut state.lan_exam_import_dur)
+                        .range(5..=120)
+                        .suffix(" phút"),
+                );
+                if ui.button("📥 Đưa vào Phòng thi LAN").clicked() {
+                    let qz = state.quizzes[state.selected_quiz_idx.min(state.quizzes.len() - 1)].clone();
+                    let code = state
+                        .exam_web
+                        .import_quiz_set(&qz, &teacher_display, state.lan_exam_import_dur);
+                    state.toast(
+                        format!("✔ Đã chuyển '{}' vào Phòng thi LAN (Mã phòng: {code})!", qz.title),
+                        false,
+                    );
+                }
+            }
+        });
+    });
+
+    ui.add_space(6.0);
+    let mut push_exam: Option<(String, String)> = None; // (title, access_code)
+    let mut delete_exam_id: Option<String> = None;
+
+    egui::SidePanel::left("lan_exam_list_panel")
+        .resizable(true)
+        .default_width(430.0)
+        .frame(card_frame())
+        .show_inside(ui, |ui| {
+            ui.label(
+                RichText::new(format!("Danh sách Đề kiểm tra trên Máy Giáo viên ({})", exams.len()))
+                    .strong()
+                    .size(14.0)
+                    .color(BLUE3),
+            );
+            ui.label(
+                RichText::new("Mỗi đề bấm 'Phát xuống máy học sinh' sẽ tự mở đúng đề + điền sẵn Họ tên, Lớp, Số máy.")
+                    .size(11.5)
+                    .color(MUTED),
+            );
+            ui.add_space(6.0);
+
+            if exams.is_empty() {
+                egui::Frame::NONE
+                    .fill(Color32::from_rgb(0xF8, 0xFA, 0xFC))
+                    .stroke(Stroke::new(1.0_f32, LINE))
+                    .corner_radius(6.0)
+                    .inner_margin(14.0)
+                    .show(ui, |ui| {
+                        ui.label(RichText::new("Chưa có đề kiểm tra nào trong Phòng thi LAN.").strong().color(INK));
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(
+                                "1) Bấm '📝 Tạo / Nạp đề thi (Word .docx / PDF / Văn bản)' phía trên để tải đề từ Word/PDF hoặc dán văn bản.\n\
+                                 2) Hoặc bấm '📥 Đưa vào Phòng thi LAN' để chuyển nhanh đề từ Ngân hàng câu hỏi sẵn có.\n\
+                                 3) Ngay khi lưu đề, đề sẽ tự hiện ở đây để bạn phát xuống toàn bộ phòng máy chỉ bằng 1 nút!",
+                            )
+                            .size(12.0)
+                            .color(MUTED),
+                        );
+                    });
+            } else {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    for ex in &exams {
+                        let sel = state.lan_exam_selected_id == ex.id;
+                        egui::Frame::NONE
+                            .fill(if sel { Color32::from_rgb(0xEE, 0xF4, 0xFC) } else { PANEL })
+                            .stroke(Stroke::new(if sel { 1.5_f32 } else { 1.0_f32 }, if sel { BLUE2 } else { LINE }))
+                            .corner_radius(6.0)
+                            .inner_margin(10.0)
+                            .show(ui, |ui| {
+                                ui.label(RichText::new(&ex.title).strong().size(13.5).color(INK));
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{} · {} · Mã: {} · {} phút · {} câu · Đã nộp: {} bài",
+                                        ex.subject,
+                                        ex.grade,
+                                        ex.access_code,
+                                        ex.duration_min,
+                                        ex.question_count,
+                                        ex.submission_count
+                                    ))
+                                    .size(11.5)
+                                    .color(MUTED),
+                                );
+                                ui.add_space(5.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                RichText::new("🚀 Phát đề xuống máy học sinh")
+                                                    .strong()
+                                                    .size(12.0)
+                                                    .color(Color32::WHITE),
+                                            )
+                                            .fill(OK),
+                                        )
+                                        .clicked()
+                                    {
+                                        state.lan_exam_selected_id = ex.id.clone();
+                                        push_exam = Some((ex.title.clone(), ex.access_code.clone()));
+                                    }
+                                    if ui.small_button("👁 Xem bài nộp").clicked() {
+                                        state.lan_exam_selected_id = ex.id.clone();
+                                    }
+                                    if ui.small_button(RichText::new("Xóa").color(DANGER)).clicked() {
+                                        delete_exam_id = Some(ex.id.clone());
+                                    }
+                                });
+                            });
+                        ui.add_space(6.0);
+                    }
+                });
+            }
+        });
+
+    egui::CentralPanel::default().frame(card_frame()).show_inside(ui, |ui| {
+        let sel_exam = exams.iter().find(|e| e.id == state.lan_exam_selected_id);
+        if let Some(ex) = sel_exam {
+            let subs = state.exam_web.submission_summaries(Some(&ex.id));
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(format!("📊 Bài nộp trực tiếp: {} ({} bài)", ex.title, subs.len()))
+                        .strong()
+                        .size(14.0)
+                        .color(BLUE3),
+                );
+                if ui.small_button("Mở chấm tự luận / Xuất Excel").clicked() {
+                    let u = state.exam_web.teacher_url("manage_exams", &teacher_display, &school_display);
+                    open_local_browser_url(&u);
+                }
+            });
+            ui.label(
+                RichText::new(format!(
+                    "Địa chỉ thi LAN: http://{}:{}/?code={}  (Học sinh vào trực tiếp không cần đăng nhập Google)",
+                    state.local_ip, state.exam_web.port, ex.access_code
+                ))
+                .size(11.5)
+                .color(OK),
+            );
+            ui.separator();
+
+            if subs.is_empty() {
+                ui.add_space(16.0);
+                ui.label(
+                    RichText::new("Chưa có học sinh nào nộp bài cho đề này. Bấm '🚀 Phát đề xuống máy học sinh' bên trái để bắt đầu — điểm sẽ tự động hiện lên tại đây ngay khi học sinh bấm Nộp bài!")
+                        .color(MUTED)
+                        .size(12.5),
+                );
+            } else {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    egui::Grid::new("lan_subs_grid")
+                        .striped(true)
+                        .spacing([12.0, 6.0])
+                        .show(ui, |ui| {
+                            ui.label(RichText::new("STT").strong());
+                            ui.label(RichText::new("Họ và tên").strong());
+                            ui.label(RichText::new("Lớp").strong());
+                            ui.label(RichText::new("Máy").strong());
+                            ui.label(RichText::new("TN").strong());
+                            ui.label(RichText::new("TL").strong());
+                            ui.label(RichText::new("Tổng điểm").strong());
+                            ui.label(RichText::new("Rời tab").strong());
+                            ui.end_row();
+
+                            for (i, s) in subs.iter().enumerate() {
+                                ui.label(format!("{}", i + 1));
+                                ui.label(RichText::new(&s.student_name).strong().color(INK));
+                                ui.label(&s.student_class);
+                                ui.label(&s.computer_number);
+                                ui.label(format!("{:.2}", s.mc_score));
+                                ui.label(format!("{:.2}", s.essay_score));
+                                let sc_col = if s.score >= 8.0 {
+                                    OK
+                                } else if s.score >= 5.0 {
+                                    BLUE3
+                                } else {
+                                    DANGER
+                                };
+                                ui.label(RichText::new(format!("{:.2}", s.score)).strong().color(sc_col));
+                                let v_col = if s.violations > 0 { DANGER } else { MUTED };
+                                ui.label(RichText::new(format!("{} lần", s.violations)).color(v_col));
+                                ui.end_row();
+                            }
+                        });
+                });
+            }
+        } else {
+            ui.label(
+                RichText::new("Chọn một đề kiểm tra bên trái (hoặc tạo đề mới) để phát xuống phòng máy và theo dõi điểm trực tiếp.")
+                    .color(MUTED)
+                    .size(13.0),
+            );
+        }
+    });
+
+    if let Some(del_id) = delete_exam_id {
+        state.exam_web.delete_exam(&del_id);
+        state.toast("Đã xóa đề thi khỏi Phòng thi LAN.", false);
+    }
+
+    if let Some((title, access_code)) = push_exam {
+        let targets = state.target_station_indices();
+        if targets.is_empty() {
+            state.toast("Chưa có máy học sinh nào đang trực tuyến để phát đề!", true);
+        } else {
+            let host_ip = state.local_ip.clone();
+            let period = state.lan_exam_period.clone();
+            let block_usb = state.lan_exam_block_usb;
+            let mut pushed = 0usize;
+            let mut target_ids: Vec<String> = Vec::new();
+            for idx in targets {
+                let sid = state.stations[idx].id.clone();
+                let sname = state.stations[idx].name.clone();
+                let stu = state.stations[idx].student_name.clone();
+                let url = state.exam_web.make_launch_url(
+                    &host_ip,
+                    Some(&access_code),
+                    &sname,
+                    &stu,
+                    &active_class_name,
+                    &period,
+                );
+                state.dispatch_cmd(
+                    vec![sid.clone()],
+                    ToAgent::Run {
+                        program: url,
+                        args: String::new(),
+                    },
+                );
+                target_ids.push(sid);
+                pushed += 1;
+            }
+            if block_usb && !target_ids.is_empty() {
+                state.dispatch_cmd(target_ids, ToAgent::SetUsbLock { locked: true });
+            }
+            state.toast(
+                format!(
+                    "🚀 Đã phát đề '{}' (Mã: {}) xuống {} máy học sinh (tự điền tên & số máy)!",
+                    title, access_code, pushed
+                ),
+                false,
+            );
+        }
+    }
+}
+
 pub fn draw_quiz_tab(ui: &mut Ui, state: &mut AppState) {
     if state.live_quiz.active {
         draw_live_quiz(ui, state);
+        return;
+    }
+
+    ui.add_space(6.0);
+    // Thanh chuyển đổi giữa Phòng thi trực tuyến LAN (Giáo viên thời đại AI) và Trắc nghiệm nhanh
+    card_frame().show(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            let exam_cnt = state.exam_web.exam_summaries().len();
+            let sub_cnt = state.exam_web.submission_summaries(None).len();
+            let is_lan_exam = state.quiz_sub_mode == 0;
+            if ui
+                .add(
+                    egui::Button::new(
+                        RichText::new(format!(
+                            "🎓 Phòng thi AI nội bộ LAN ({exam_cnt} đề · {sub_cnt} bài nộp)"
+                        ))
+                        .strong()
+                        .color(if is_lan_exam { Color32::WHITE } else { BLUE3 }),
+                    )
+                    .fill(if is_lan_exam { ACCENT } else { Color32::from_rgb(0xEE, 0xF4, 0xFC) }),
+                )
+                .clicked()
+            {
+                state.quiz_sub_mode = 0;
+            }
+            if ui
+                .add(
+                    egui::Button::new(
+                        RichText::new(format!("⚡ Trắc nghiệm nhanh ({} bộ câu hỏi)", state.quizzes.len()))
+                            .strong()
+                            .color(if !is_lan_exam { Color32::WHITE } else { INK }),
+                    )
+                    .fill(if !is_lan_exam { BLUE2 } else { Color32::from_rgb(0xF1, 0xF5, 0xF9) }),
+                )
+                .clicked()
+            {
+                state.quiz_sub_mode = 1;
+            }
+            ui.separator();
+            if state.exam_web.listening {
+                ui.label(
+                    RichText::new(format!(
+                        "🟢 Máy chủ thi LAN: http://{}:{} (Không cần đăng nhập Google)",
+                        state.local_ip, state.exam_web.port
+                    ))
+                    .size(12.0)
+                    .color(OK),
+                );
+            } else {
+                ui.label(
+                    RichText::new(format!("🔴 Cổng thi {} đang bận", state.exam_web.port))
+                        .size(12.0)
+                        .color(DANGER),
+                );
+            }
+        });
+    });
+
+    if state.quiz_sub_mode == 0 {
+        draw_lan_exam_portal(ui, state);
         return;
     }
 

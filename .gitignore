@@ -1,5 +1,8 @@
 # Rust / Cargo build outputs
 /target/
+/dist/
+/exam_web/node_modules/
+/exam_web/dist/
 **/*.rs.bk
 *.pdb
 

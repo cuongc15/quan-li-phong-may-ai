@@ -5,10 +5,14 @@ pub mod capture;
 pub mod license;
 pub mod proto;
 
-pub const VERSION: &str = "16.7.3";
-pub const BUILD_DATE: &str = "25/12/2026";
+pub const VERSION: &str = "16.8.0";
+pub const BUILD_DATE: &str = "29/12/2026";
 /// Nhật ký phiên bản hiển thị tại mục Giới thiệu / Thông tin phiên bản (không gắn vào tên phần mềm).
 pub const RELEASE_CHANGELOG: &[(&str, &str)] = &[
+    (
+        "16.8.0",
+        "Tích hợp trực tiếp Phòng thi 'Giáo viên thời đại AI' chạy nội bộ qua mạng LAN ngay trong QuanLiPhongMay.exe (cổng 8688, không cần đăng nhập Google, không cần Internet): giáo viên nhập đề từ Word (.docx) / PDF / văn bản / Ngân hàng câu hỏi rồi bấm 1 nút phát thẳng bài kiểm tra xuống toàn bộ máy học sinh (tự điền sẵn Họ tên, Lớp, Số máy), giám sát chuyển tab, chấm điểm tự động và thu bài trực tiếp về máy giáo viên.",
+    ),
     (
         "16.7.3",
         "Tự động đặt tên & số thứ tự máy trạm trên máy giáo viên theo đúng tên máy tính (hostname, VD: may01..may36 tự xếp chuẩn 1..36), cố định cặp Tên máy ↔ IP đi kèm trong hồ sơ theo MAC (không còn sinh bản trùng khi đổi IP/đổi tên), hiển thị trực tiếp Tên máy · IP trên thẻ màn hình và bổ sung nút chuột phải 'Khóa cố định IP' gửi lệnh đặt IP tĩnh từ xa.",

@@ -1,0 +1,48 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Health check / connection test
+    match /test/{docId} {
+      allow read, write: if true;
+    }
+
+    // Exam definitions created by teachers, viewable by students
+    // Require schemaVersion >= 2 so outdated browser caches cannot resurrect deleted/sample exams
+    match /exams/{examId} {
+      allow read: if true;
+      allow create, update: if request.resource.data.title is string
+                            && request.resource.data.title.size() > 0
+                            && request.resource.data.accessCode is string
+                            && request.resource.data.schemaVersion is int
+                            && request.resource.data.schemaVersion >= 2
+                            && !(examId in ['exam_demo_toan9', 'exam_demo_history8', 'exam_tinhoc8_tinhson']);
+      allow delete: if true;
+    }
+
+    // Submissions by students and graded by teachers
+    // Block sample submissions and orphan submissions for deleted exams
+    match /submissions/{submissionId} {
+      allow read: if true;
+      allow create, update: if request.resource.data.studentName is string
+                            && request.resource.data.studentName.size() > 0
+                            && request.resource.data.examId is string
+                            && !(submissionId in ['sub_1', 'sub_2', 'sub_3'])
+                            && exists(/databases/$(database)/documents/exams/$(request.resource.data.examId));
+      allow delete: if true;
+    }
+
+    // Registered user profiles for teachers and students
+    match /users/{userId} {
+      allow read: if true;
+      allow create, update: if request.resource.data.fullName is string
+                            && request.resource.data.fullName.size() > 0
+                            && request.resource.data.role is string;
+      allow delete: if true;
+    }
+  }
+}

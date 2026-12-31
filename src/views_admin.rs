@@ -392,28 +392,37 @@ pub fn draw_control_tab(ui: &mut Ui, state: &mut AppState) {
 }
 
 /// Mở hộp thoại chọn tệp gốc của Windows để giáo viên chọn nhanh bài tập / đề thi.
+/// Dùng Form ẩn `TopMost` làm chủ cửa sổ và ghi kết quả ra tệp UTF-8 để giữ nguyên dấu tiếng Việt & không bị chìm sau cửa sổ chính.
 fn pick_local_file_dialog(title: &str) -> Option<std::path::PathBuf> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        let esc = title.replace('\'', "''");
+        let out_file = std::env::temp_dir().join(format!("qlpm_pick_file_{}.txt", std::process::id()));
+        let _ = std::fs::remove_file(&out_file);
+        let esc_title = title.replace('\'', "''");
+        let esc_out = out_file.display().to_string().replace('\'', "''");
         let ps = format!(
-            "[Console]::OutputEncoding=[Text.Encoding]::UTF8; \
-             Add-Type -AssemblyName System.Windows.Forms; \
+            "Add-Type -AssemblyName System.Windows.Forms; \
+             $f=New-Object System.Windows.Forms.Form; $f.TopMost=$true; $f.StartPosition='CenterScreen'; \
              $d=New-Object System.Windows.Forms.OpenFileDialog; \
-             $d.Title='{esc}'; \
-             if($d.ShowDialog() -eq 'OK'){{ Write-Output $d.FileName }}"
+             $d.Title='{esc_title}'; $d.RestoreDirectory=$true; \
+             if($d.ShowDialog($f) -eq [System.Windows.Forms.DialogResult]::OK){{ \
+               [System.IO.File]::WriteAllText('{esc_out}', $d.FileName, [System.Text.UTF8Encoding]::new($false)) \
+             }}; \
+             $f.Dispose()"
         );
-        let out = std::process::Command::new("powershell")
+        let _ = std::process::Command::new("powershell")
             .args(["-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-Command", &ps])
             .creation_flags(0x0800_0000)
-            .output()
+            .status()
             .ok()?;
-        let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        if s.is_empty() {
+        let s = std::fs::read_to_string(&out_file).ok().unwrap_or_default();
+        let _ = std::fs::remove_file(&out_file);
+        let trimmed = s.trim_start_matches('\u{feff}').trim().to_string();
+        if trimmed.is_empty() {
             None
         } else {
-            Some(std::path::PathBuf::from(s))
+            Some(std::path::PathBuf::from(trimmed))
         }
     }
     #[cfg(not(windows))]
@@ -423,29 +432,37 @@ fn pick_local_file_dialog(title: &str) -> Option<std::path::PathBuf> {
     }
 }
 
-/// Mở hộp thoại chọn thư mục gốc của Windows trên máy giáo viên.
+/// Mở hộp thoại chọn thư mục gốc của Windows trên máy giáo viên (giữ chuẩn tiếng Việt UTF-8 & nổi trên cùng).
 fn pick_local_folder_dialog(title: &str) -> Option<std::path::PathBuf> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        let esc = title.replace('\'', "''");
+        let out_file = std::env::temp_dir().join(format!("qlpm_pick_dir_{}.txt", std::process::id()));
+        let _ = std::fs::remove_file(&out_file);
+        let esc_title = title.replace('\'', "''");
+        let esc_out = out_file.display().to_string().replace('\'', "''");
         let ps = format!(
-            "[Console]::OutputEncoding=[Text.Encoding]::UTF8; \
-             Add-Type -AssemblyName System.Windows.Forms; \
+            "Add-Type -AssemblyName System.Windows.Forms; \
+             $f=New-Object System.Windows.Forms.Form; $f.TopMost=$true; $f.StartPosition='CenterScreen'; \
              $d=New-Object System.Windows.Forms.FolderBrowserDialog; \
-             $d.Description='{esc}'; \
-             if($d.ShowDialog() -eq 'OK'){{ Write-Output $d.SelectedPath }}"
+             $d.Description='{esc_title}'; \
+             if($d.ShowDialog($f) -eq [System.Windows.Forms.DialogResult]::OK){{ \
+               [System.IO.File]::WriteAllText('{esc_out}', $d.SelectedPath, [System.Text.UTF8Encoding]::new($false)) \
+             }}; \
+             $f.Dispose()"
         );
-        let out = std::process::Command::new("powershell")
+        let _ = std::process::Command::new("powershell")
             .args(["-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-Command", &ps])
             .creation_flags(0x0800_0000)
-            .output()
+            .status()
             .ok()?;
-        let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        if s.is_empty() {
+        let s = std::fs::read_to_string(&out_file).ok().unwrap_or_default();
+        let _ = std::fs::remove_file(&out_file);
+        let trimmed = s.trim_start_matches('\u{feff}').trim().to_string();
+        if trimmed.is_empty() {
             None
         } else {
-            Some(std::path::PathBuf::from(s))
+            Some(std::path::PathBuf::from(trimmed))
         }
     }
     #[cfg(not(windows))]
@@ -906,35 +923,47 @@ pub fn draw_files_tab(ui: &mut Ui, state: &mut AppState) {
                         )
                         .clicked()
                     {
-                        let raw = std::path::PathBuf::from(state.push_file_name.trim().trim_matches('"'));
-                        let path = if raw.exists() {
-                            raw
+                        let raw_str = state.push_file_name.trim().trim_matches('"');
+                        let cnt = state.target_station_indices().len();
+                        if raw_str.is_empty() {
+                            state.toast("Vui lòng bấm '📂 Chọn tệp...' hoặc chọn 1 tệp ở bảng trên trước khi gửi!", true);
+                        } else if cnt == 0 {
+                            state.toast("Chưa có máy học sinh nào đang trực tuyến để nhận tệp!", true);
                         } else {
-                            state.teacher_dir.join(state.push_file_name.trim().trim_matches('"'))
-                        };
-                        match std::fs::read(&path) {
-                            Ok(bytes) => {
-                                let fname = path
-                                    .file_name()
-                                    .map(|n| n.to_string_lossy().to_string())
-                                    .unwrap_or_else(|| "BaiTap".into());
-                                let dest = state.effective_push_dest();
-                                let cnt = state.target_station_indices().len();
-                                state.dispatch_to_targets_bin(
-                                    ToAgent::PushFile {
-                                        name: fname.clone(),
-                                        subfolder: dest.clone(),
-                                        open_after: state.push_open_after,
-                                    },
-                                    bytes,
-                                );
-                                state.mark_dirty();
-                                state.toast(
-                                    format!("Đã gửi tệp '{fname}' vào thư mục '{dest}' trên {cnt} máy học sinh!"),
-                                    false,
-                                );
+                            let raw = std::path::PathBuf::from(raw_str);
+                            let path = if raw.exists() {
+                                raw
+                            } else {
+                                state.teacher_dir.join(raw_str)
+                            };
+                            if path.is_dir() {
+                                state.toast(format!("'{}' là thư mục, vui lòng chọn 1 tệp cụ thể để gửi!", path.display()), true);
+                            } else {
+                                match std::fs::read(&path) {
+                                    Ok(bytes) => {
+                                        let kb = (bytes.len() / 1024).max(1);
+                                        let fname = path
+                                            .file_name()
+                                            .map(|n| n.to_string_lossy().to_string())
+                                            .unwrap_or_else(|| "BaiTap".into());
+                                        let dest = state.effective_push_dest();
+                                        state.dispatch_to_targets_bin(
+                                            ToAgent::PushFile {
+                                                name: fname.clone(),
+                                                subfolder: dest.clone(),
+                                                open_after: state.push_open_after,
+                                            },
+                                            bytes,
+                                        );
+                                        state.mark_dirty();
+                                        state.toast(
+                                            format!("Đang gửi tệp '{fname}' ({kb} KB) vào '{dest}' tới {cnt} máy học sinh..."),
+                                            false,
+                                        );
+                                    }
+                                    Err(e) => state.toast(format!("Không đọc được tệp '{}': {e}", path.display()), true),
+                                }
                             }
-                            Err(e) => state.toast(format!("Không tìm thấy tệp '{}': {e}", path.display()), true),
                         }
                     }
                 });

@@ -401,8 +401,8 @@ fn session(cfg: &AgentConfig, addr: SocketAddr) -> std::io::Result<()> {
         return Err(std::io::Error::other("bị từ chối xác thực"));
     };
 
-    // Sau khi bắt tay thành công: đặt timeout đọc rộng (35s/nhịp, cho phép 1 nhịp gia hạn = 70s tổng)
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(35)));
+    // Sau khi bắt tay thành công: đặt timeout đọc rộng (60s/nhịp, cho phép 1 nhịp gia hạn = 120s tổng) để nhận tệp lớn mượt mà
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(60)));
 
     // Kênh gửi (luồng ghi tự gửi nhịp sống Pong mỗi 10s + đóng socket ngay nếu lỗi ghi để tự nối lại tức thì)
     let (ctrl_tx, ctrl_rx) = mpsc::channel::<(ToTeacher, Vec<u8>)>();

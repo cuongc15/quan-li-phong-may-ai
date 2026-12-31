@@ -179,15 +179,20 @@ impl LanHandle {
     /// tự động rải theo từng đợt 4 máy / 280ms trên luồng phụ để không làm nghẽn Switch 100Mbps hoặc hết thời gian chờ TCP.
     pub fn send_many(&self, station_ids: &[String], msg: ToAgent, bin: &[u8]) -> usize {
         let shared = Arc::new(bin.to_vec());
-        if bin.len() >= 512 * 1024 && station_ids.len() > 4 {
+        if bin.len() >= 512 * 1024 && station_ids.len() > 3 {
             let clients_arc = Arc::clone(&self.clients);
             let ids_owned: Vec<String> = station_ids.to_vec();
+            let (chunk_sz, delay_ms) = if bin.len() >= 5 * 1024 * 1024 {
+                (3usize, 900u64)
+            } else {
+                (4usize, 450u64)
+            };
             let count_now = {
                 let map = self.clients.lock().unwrap_or_else(|e| e.into_inner());
                 ids_owned.iter().filter(|id| map.contains_key(*id)).count()
             };
             thread::spawn(move || {
-                for chunk in ids_owned.chunks(4) {
+                for chunk in ids_owned.chunks(chunk_sz) {
                     {
                         let map = clients_arc.lock().unwrap_or_else(|e| e.into_inner());
                         for id in chunk {
@@ -196,7 +201,7 @@ impl LanHandle {
                             }
                         }
                     }
-                    thread::sleep(Duration::from_millis(280));
+                    thread::sleep(Duration::from_millis(delay_ms));
                 }
             });
             return count_now;
@@ -750,7 +755,17 @@ fn handle_agent_connection(
             loop {
                 match ctrl_rx.try_recv() {
                     Ok((m, b)) => {
-                        if write_frame(&mut w, &m, b.as_slice()).is_err() {
+                        let large = b.len() >= 256 * 1024;
+                        if large {
+                            // Nới rộng write_timeout (60–240s theo dung lượng tệp) để gửi tệp lớn tới 32–40 máy không bị ngắt TCP giữa chừng
+                            let extra_s = ((b.len() as u64) / (256 * 1024)).clamp(60, 240);
+                            let _ = w.set_write_timeout(Some(Duration::from_secs(extra_s)));
+                        }
+                        let wr = write_frame(&mut w, &m, b.as_slice());
+                        if large {
+                            let _ = w.set_write_timeout(Some(Duration::from_secs(15)));
+                        }
+                        if wr.is_err() {
                             let _ = w.shutdown(std::net::Shutdown::Both);
                             return;
                         }

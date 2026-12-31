@@ -1464,7 +1464,10 @@ impl LabConsoleApp {
                         .unwrap_or(station_id);
                     if !ok {
                         self.state.toast(format!("[{sname}] {text}"), true);
-                    } else if text.starts_with("Đã tạo thư mục") || text.contains("ổ đĩa yêu cầu không có") {
+                    } else if text.starts_with("Đã tạo thư mục")
+                        || text.starts_with("Đã nhận tệp")
+                        || text.contains("ổ đĩa yêu cầu không có")
+                    {
                         self.state.toast(format!("[{sname}] {text}"), false);
                     }
                 }

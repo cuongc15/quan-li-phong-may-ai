@@ -768,14 +768,47 @@ pub fn run_command(msg: ToAgent, bin: Vec<u8>) {
             send_log(a && b && c, "Đã áp dụng chính sách máy trạm.");
         }
         ToAgent::PushFile { name, subfolder, open_after } => {
-            let (dir, fell_back) = resolve_student_path(&subfolder, true);
-            let path = dir.join(safe_name(&name));
-            let res = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&path, &bin));
+            let (mut dir, mut fell_back) = resolve_student_path(&subfolder, true);
+            let clean = safe_name(&name);
+            let mut path = dir.join(&clean);
+            let mut res = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&path, &bin));
+            // Nếu tệp đích đang bị Word/Excel mở khóa (Sharing Violation), tự lưu với tên dự phòng `(2)`, `(3)`...
+            if res.is_err() && path.exists() {
+                let stem = Path::new(&clean)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("tep_nhan");
+                let ext = Path::new(&clean).extension().and_then(|s| s.to_str()).unwrap_or("");
+                for idx in 2..=20 {
+                    let alt = if ext.is_empty() {
+                        format!("{stem} ({idx})")
+                    } else {
+                        format!("{stem} ({idx}).{ext}")
+                    };
+                    let alt_path = dir.join(alt);
+                    if std::fs::write(&alt_path, &bin).is_ok() {
+                        path = alt_path;
+                        res = Ok(());
+                        break;
+                    }
+                }
+            }
+            // Nếu thư mục đích bị chặn quyền ghi, tự dự phòng lưu về Desktop\BaiTapNhan để học sinh không bị mất bài
+            if res.is_err() {
+                let fb_dir = desktop_dir().join("BaiTapNhan");
+                let fb_path = fb_dir.join(&clean);
+                if std::fs::create_dir_all(&fb_dir).and_then(|_| std::fs::write(&fb_path, &bin)).is_ok() {
+                    dir = fb_dir;
+                    path = fb_path;
+                    fell_back = true;
+                    res = Ok(());
+                }
+            }
             match res {
                 Ok(()) => {
                     st().last_received_dir = dir.to_string_lossy().to_string();
                     let note = if fell_back {
-                        " (ổ đĩa yêu cầu không có nên lưu ngoài Desktop)"
+                        " (lưu dự phòng về Desktop\\BaiTapNhan)"
                     } else {
                         ""
                     };

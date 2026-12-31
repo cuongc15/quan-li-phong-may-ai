@@ -3296,22 +3296,59 @@ pub fn draw_overlays(ctx: &egui::Context, state: &mut AppState) {
     if let Some((sid, seat_i)) = state.seat_assign_modal.clone() {
         let mut close = false;
         let mut pick_name: Option<String> = None;
-        egui::Window::new(format!("Chọn học sinh cho ghế #{}", seat_i + 1))
+        let target_st_name = state
+            .stations
+            .iter()
+            .find(|s| s.id == sid)
+            .map(|s| s.name.clone())
+            .unwrap_or_else(|| sid.clone());
+        let mut seated_map: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+        for s in state.stations.iter().filter(|s| !state.lan_only_mode || s.is_real_lan) {
+            for slot in &s.seats {
+                if !slot.is_empty() {
+                    seated_map.entry(slot.clone()).or_insert_with(|| s.name.clone());
+                }
+            }
+        }
+        egui::Window::new(format!("Chọn học sinh cho {} (ghế #{})", target_st_name, seat_i + 1))
             .collapsible(false)
             .resizable(false)
             .show(ctx, |ui| {
-                if ui.button("Để trống ghế này").clicked() {
-                    pick_name = Some(String::new());
-                    close = true;
-                }
+                ui.horizontal(|ui| {
+                    if ui.button("Để trống ghế này").clicked() {
+                        pick_name = Some(String::new());
+                        close = true;
+                    }
+                    ui.checkbox(&mut state.seat_modal_only_unseated, "Chỉ hiện HS chưa có chỗ");
+                });
                 ui.separator();
-                egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
                     if let Some(cls) = state.classes.get(state.active_class_idx) {
+                        let mut shown = 0usize;
                         for st in &cls.students {
-                            if ui.selectable_label(false, &st.name).clicked() {
+                            let existing_pc = seated_map.get(&st.name);
+                            if state.seat_modal_only_unseated && existing_pc.is_some() {
+                                continue;
+                            }
+                            shown += 1;
+                            let lbl = if let Some(pc) = existing_pc {
+                                format!("{}   [đang ngồi {pc}]", st.name)
+                            } else if !st.assigned_station.is_empty() {
+                                format!("{}   [mã máy {}]", st.name, st.assigned_station)
+                            } else {
+                                st.name.clone()
+                            };
+                            if ui.selectable_label(false, lbl).clicked() {
                                 pick_name = Some(st.name.clone());
                                 close = true;
                             }
+                        }
+                        if shown == 0 {
+                            ui.label(
+                                RichText::new("Tất cả học sinh trong lớp đã được xếp chỗ (bỏ chọn 'Chỉ hiện HS chưa có chỗ' để đổi máy).")
+                                    .size(11.5)
+                                    .color(MUTED),
+                            );
                         }
                     }
                 });
@@ -3330,18 +3367,34 @@ pub fn draw_overlays(ctx: &egui::Context, state: &mut AppState) {
                 }
             }
             let mut sync_station: Option<(String, String)> = None;
+            let mut prev_occupant = String::new();
+            let mut st_code_for_record = String::new();
             if let Some(st) = state.stations.iter_mut().find(|s| s.id == sid) {
                 if seat_i >= st.seats.len() {
                     st.seats.resize(seat_i + 1, String::new());
                 }
-                st.seats[seat_i] = chosen;
+                prev_occupant = st.seats[seat_i].clone();
+                st.seats[seat_i] = chosen.clone();
                 st.student_name = st.seats.iter().filter(|x| !x.is_empty()).cloned().collect::<Vec<_>>().join(", ");
+                st_code_for_record = st.name.clone();
                 if st.is_real_lan && st.online {
                     sync_station = Some((st.name.clone(), st.student_name.clone()));
                 }
             }
             if let Some(cls) = state.classes.get_mut(state.active_class_idx) {
                 cls.seats_cleared_manually = false;
+                if !prev_occupant.is_empty() && prev_occupant != chosen {
+                    if let Some(srec) = cls.students.iter_mut().find(|x| x.name == prev_occupant) {
+                        if srec.assigned_station.eq_ignore_ascii_case(&st_code_for_record) {
+                            srec.assigned_station.clear();
+                        }
+                    }
+                }
+                if !chosen.is_empty() {
+                    if let Some(srec) = cls.students.iter_mut().find(|x| x.name == chosen) {
+                        srec.assigned_station = st_code_for_record;
+                    }
+                }
             }
             state.save_active_class_map_snapshot();
             if let Some((sname, stuname)) = sync_station {

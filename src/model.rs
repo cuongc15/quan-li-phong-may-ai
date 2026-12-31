@@ -155,8 +155,40 @@ pub struct StudentRecord {
     #[serde(default)]
     pub score_cells: Vec<String>,
     #[serde(default)]
+    pub assigned_station: String,
+    #[serde(default)]
     pub note: String,
     pub picked_this_round: bool,
+}
+
+/// Chuẩn hóa mã máy học sinh từ Excel/CSV (VD: "may01", "Máy 6", "M06", "PC12", "6" -> Some((6, "may06"))).
+pub fn normalize_station_code(raw: &str) -> Option<(u32, String)> {
+    let t = raw.trim();
+    if t.is_empty() || t.len() > 24 {
+        return None;
+    }
+    let low = t.to_lowercase();
+    // Bỏ qua ngày sinh, điểm số thập phân, email, URL...
+    if low.contains('/') || low.contains('.') || low.contains(',') || low.contains(':') || low.contains('@') {
+        return None;
+    }
+    let stripped = low
+        .trim_start_matches("máy tính")
+        .trim_start_matches("may tinh")
+        .trim_start_matches("máy")
+        .trim_start_matches("may")
+        .trim_start_matches("pc")
+        .trim_start_matches("m")
+        .trim_start_matches([' ', '-', '_', '#', 's', 'ố', 'o'])
+        .trim();
+    if stripped.is_empty() || !stripped.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let num = stripped.parse::<u32>().ok()?;
+    if num == 0 || num > 99 {
+        return None;
+    }
+    Some((num, format!("may{:02}", num)))
 }
 
 impl StudentRecord {
@@ -927,6 +959,12 @@ pub struct AppState {
     pub lan_exam_period: String,
     pub lan_exam_block_usb: bool,
     pub lan_exam_import_dur: u32,
+    pub lan_exam_auto_tx: bool,
+    pub lan_exam_tx_col: usize, // 0 = Tự động cột TX trống, 1 = TX 1, 2 = TX 2, 3 = TX 3...
+    pub synced_lan_sub_ids: HashSet<String>,
+    pub last_exam_store_ver: u64,
+    pub hide_seated_in_sidebar: bool,
+    pub seat_modal_only_unseated: bool,
     pub remote_dir_entries: HashMap<String, Vec<DirEntry>>,
     pub known_profiles: HashMap<String, SavedStationProfile>,
     /// Thời điểm (sim_clock) máy trạm tạm mất kết nối — giữ ân hạn 18s để chống văng khỏi phòng khi chớp mạng LAN.
@@ -1255,6 +1293,12 @@ impl AppState {
             lan_exam_period: "Tiết 1".into(),
             lan_exam_block_usb: true,
             lan_exam_import_dur: 15,
+            lan_exam_auto_tx: true,
+            lan_exam_tx_col: 0,
+            synced_lan_sub_ids: HashSet::new(),
+            last_exam_store_ver: 0,
+            hide_seated_in_sidebar: false,
+            seat_modal_only_unseated: true,
             remote_dir_entries: HashMap::new(),
             known_profiles: HashMap::new(),
             offline_since: HashMap::new(),
@@ -1353,6 +1397,221 @@ impl AppState {
         self.dirty_save = true;
     }
 
+    /// Tự động đồng bộ điểm bài kiểm tra từ Phòng thi AI nội bộ LAN vào cột điểm Thường xuyên (TX) trong Sổ điểm.
+    /// Trả về `(số_học_sinh_được_ghi_điểm, số_bài_nộp_đã_khớp)`.
+    pub fn sync_lan_submissions_to_gradebook(
+        &mut self,
+        only_exam_id: Option<&str>,
+        force_all: bool,
+    ) -> (usize, usize) {
+        if self.classes.is_empty() {
+            return (0, 0);
+        }
+        let subs = self.exam_web.submission_summaries(only_exam_id);
+        if subs.is_empty() {
+            return (0, 0);
+        }
+
+        // Xây bản đồ tên máy -> danh sách tên học sinh hiện ngồi (để dự phòng đối khớp theo số máy)
+        let mut station_seat_names: HashMap<String, Vec<String>> = HashMap::new();
+        for st in &self.stations {
+            if self.lan_only_mode && !st.is_real_lan {
+                continue;
+            }
+            let names: Vec<String> = st
+                .seats
+                .iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+            if !names.is_empty() {
+                station_seat_names.insert(st.name.to_lowercase(), names.clone());
+                if st.num > 0 {
+                    station_seat_names.insert(format!("may{:02}", st.num), names);
+                }
+            }
+        }
+
+        let mut recorded_students = 0usize;
+        let mut matched_subs = 0usize;
+
+        for sub in subs {
+            if sub.id.is_empty() {
+                continue;
+            }
+            if !force_all && self.synced_lan_sub_ids.contains(&sub.id) {
+                continue;
+            }
+
+            // 1. Xác định danh sách lớp ưu tiên để tìm học sinh
+            let mut candidate_classes: Vec<usize> = Vec::new();
+            let sub_cls_low = sub.student_class.trim().to_lowercase();
+            if !sub_cls_low.is_empty() {
+                for (ci, c) in self.classes.iter().enumerate() {
+                    let cn = c.name.trim().to_lowercase();
+                    if cn == sub_cls_low || cn.contains(&sub_cls_low) || sub_cls_low.contains(&cn) {
+                        candidate_classes.push(ci);
+                    }
+                }
+            }
+            if self.active_class_idx < self.classes.len() && !candidate_classes.contains(&self.active_class_idx) {
+                candidate_classes.push(self.active_class_idx);
+            }
+            for ci in 0..self.classes.len() {
+                if !candidate_classes.contains(&ci) {
+                    candidate_classes.push(ci);
+                }
+            }
+
+            // 2. Tách danh sách tên ứng viên từ bài nộp (hỗ trợ cả 2 HS ngồi chung 1 máy ngăn cách bởi dấu phẩy)
+            let raw_names: Vec<String> = sub
+                .student_name
+                .split([',', ';', '/'])
+                .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
+                .filter(|s| !s.is_empty())
+                .collect();
+
+            let norm_comp = normalize_station_code(&sub.computer_number);
+            let mut matched_targets: Vec<(usize, usize)> = Vec::new();
+
+            'cls_search: for &ci in &candidate_classes {
+                let cls = &self.classes[ci];
+                // Ưu tiên khớp đúng Họ tên học sinh
+                for rname in &raw_names {
+                    let rlow = rname.to_lowercase();
+                    if let Some(si) = cls
+                        .students
+                        .iter()
+                        .position(|s| s.name.trim().to_lowercase() == rlow)
+                    {
+                        if !matched_targets.contains(&(ci, si)) {
+                            matched_targets.push((ci, si));
+                        }
+                    }
+                }
+                if !matched_targets.is_empty() {
+                    break 'cls_search;
+                }
+
+                // Dự phòng 1: khớp theo chỗ ngồi đang gán trên Sơ đồ máy (computer_number -> station.seats)
+                let comp_key = norm_comp
+                    .as_ref()
+                    .map(|(_, c)| c.clone())
+                    .unwrap_or_else(|| sub.computer_number.trim().to_lowercase());
+                if !comp_key.is_empty() {
+                    if let Some(seat_names) = station_seat_names.get(&comp_key) {
+                        for sn in seat_names {
+                            let slow = sn.to_lowercase();
+                            if let Some(si) = cls
+                                .students
+                                .iter()
+                                .position(|s| s.name.trim().to_lowercase() == slow)
+                            {
+                                if !matched_targets.contains(&(ci, si)) {
+                                    matched_targets.push((ci, si));
+                                }
+                            }
+                        }
+                    }
+                }
+                if !matched_targets.is_empty() {
+                    break 'cls_search;
+                }
+
+                // Dự phòng 2: khớp theo cột `assigned_station` nhập từ Excel
+                if let Some((cnum, ref ccode)) = norm_comp {
+                    for (si, st) in cls.students.iter().enumerate() {
+                        if let Some((snum, ref scode)) = normalize_station_code(&st.assigned_station) {
+                            if snum == cnum || scode.eq_ignore_ascii_case(ccode) {
+                                matched_targets.push((ci, si));
+                            }
+                        }
+                    }
+                }
+                if !matched_targets.is_empty() {
+                    break 'cls_search;
+                }
+            }
+
+            if matched_targets.is_empty() {
+                continue;
+            }
+
+            let rounded = ((sub.score as f32).clamp(0.0, 10.0) * 10.0).round() / 10.0;
+            let score_txt = format_score_cell(rounded);
+            let tx_choice = self.lan_exam_tx_col;
+
+            for (ci, si) in matched_targets {
+                let cls = &mut self.classes[ci];
+                cls.ensure_score_grid();
+                let mut tx_indices: Vec<usize> = cls
+                    .score_columns
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, col)| {
+                        let cl = col.trim().to_lowercase();
+                        cl.starts_with("tx") || cl.contains("thường xuyên") || cl.contains("đđg tx")
+                    })
+                    .map(|(idx, _)| idx)
+                    .collect();
+                if tx_indices.is_empty() {
+                    cls.score_columns.insert(0, "TX 1".into());
+                    for s in &mut cls.students {
+                        s.score_cells.insert(0, String::new());
+                    }
+                    tx_indices.push(0);
+                }
+
+                let target_col = if tx_choice == 0 {
+                    // Tự động chọn ô TX trống đầu tiên của học sinh này; nếu tất cả cột TX đều kín thì tự mở thêm TX mới
+                    if let Some(&empty_ci) = tx_indices.iter().find(|&&cidx| {
+                        cls.students[si]
+                            .score_cells
+                            .get(cidx)
+                            .map(|v| v.trim().is_empty())
+                            .unwrap_or(true)
+                    }) {
+                        empty_ci
+                    } else {
+                        let insert_at = tx_indices.last().copied().unwrap_or(0) + 1;
+                        let new_tx_name = format!("TX {}", tx_indices.len() + 1);
+                        cls.score_columns.insert(insert_at, new_tx_name);
+                        for s in &mut cls.students {
+                            s.score_cells.insert(insert_at, String::new());
+                        }
+                        insert_at
+                    }
+                } else {
+                    let want_idx = tx_choice - 1;
+                    while tx_indices.len() <= want_idx {
+                        let insert_at = tx_indices.last().copied().unwrap_or(0) + 1;
+                        let new_tx_name = format!("TX {}", tx_indices.len() + 1);
+                        cls.score_columns.insert(insert_at, new_tx_name);
+                        for s in &mut cls.students {
+                            s.score_cells.insert(insert_at, String::new());
+                        }
+                        tx_indices.push(insert_at);
+                    }
+                    tx_indices[want_idx]
+                };
+
+                if let Some(cell) = cls.students[si].score_cells.get_mut(target_col) {
+                    *cell = score_txt.clone();
+                }
+                cls.students[si].sync_scores_from_cells();
+                recorded_students += 1;
+            }
+
+            self.synced_lan_sub_ids.insert(sub.id);
+            matched_subs += 1;
+        }
+
+        if recorded_students > 0 {
+            self.mark_dirty();
+        }
+        (recorded_students, matched_subs)
+    }
+
     pub fn toast(&mut self, msg: impl Into<String>, is_error: bool) {
         self.toasts.push(Toast {
             message: msg.into(),
@@ -1414,16 +1673,43 @@ impl AppState {
     pub fn auto_layout_map(&mut self) {
         let cols = self.view_opts.map_cols.max(2);
         let lan_only = self.lan_only_mode;
-        let mut real_slot = 0usize;
+        // Giữ đúng vị trí ô lưới theo số máy (VD: may01 -> ô 0, may05 -> ô 4, may06 ngoại tuyến giữ trống ô 5, may07 -> ô 6)
+        let mut used_slots: HashSet<usize> = HashSet::new();
+        let mut real_fallback = 0usize;
         let mut demo_slot = 0usize;
         for st in &mut self.stations {
             if st.is_real_lan {
-                let (x, y) = Self::desk_slot_pos(real_slot, cols);
+                let slot = if st.num > 0 {
+                    let ideal = (st.num - 1) as usize;
+                    if used_slots.insert(ideal) {
+                        ideal
+                    } else {
+                        while used_slots.contains(&real_fallback) {
+                            real_fallback += 1;
+                        }
+                        used_slots.insert(real_fallback);
+                        real_fallback
+                    }
+                } else {
+                    while used_slots.contains(&real_fallback) {
+                        real_fallback += 1;
+                    }
+                    used_slots.insert(real_fallback);
+                    real_fallback
+                };
+                let (x, y) = Self::desk_slot_pos(slot, cols);
                 st.map_x = x;
                 st.map_y = y;
-                real_slot += 1;
             } else {
-                let idx = if lan_only { demo_slot } else { real_slot + demo_slot };
+                let idx = if lan_only {
+                    demo_slot
+                } else {
+                    while used_slots.contains(&demo_slot) {
+                        demo_slot += 1;
+                    }
+                    used_slots.insert(demo_slot);
+                    demo_slot
+                };
                 let (x, y) = Self::desk_slot_pos(idx, cols);
                 st.map_x = x;
                 st.map_y = y;
@@ -1548,9 +1834,46 @@ impl AppState {
             }
         }
 
-        // Bước 2: Với các máy chưa có sơ đồ chỗ ngồi của lớp này (VD lần đầu chọn lớp hoặc có máy mới kết nối),
-        // tự động xếp các học sinh còn lại của lớp vào theo thứ tự danh sách!
+        // Bước 1B: Ưu tiên xếp các học sinh có sẵn mã máy (từ Excel `assigned_station`, VD may01, may07...)
+        // vào đúng máy tương ứng nếu máy đó chưa có sơ đồ thủ công.
         let mut changed_save = false;
+        let student_hints: Vec<(String, String)> = self.classes[self.active_class_idx]
+            .students
+            .iter()
+            .filter(|s| !s.assigned_station.trim().is_empty())
+            .map(|s| (s.name.clone(), s.assigned_station.clone()))
+            .collect();
+        if !cleared_manually && !student_hints.is_empty() {
+            for (stu_name, raw_code) in &student_hints {
+                if already_seated.contains(stu_name) {
+                    continue;
+                }
+                let norm = normalize_station_code(raw_code);
+                let matched_idx = vis_indices.iter().copied().find(|&idx| {
+                    let st = &self.stations[idx];
+                    if let Some((num, ref code)) = norm {
+                        st.num == num || st.name.eq_ignore_ascii_case(code)
+                    } else {
+                        st.name.eq_ignore_ascii_case(raw_code.trim())
+                    }
+                });
+                if let Some(idx) = matched_idx {
+                    if let Some(slot) = self.stations[idx].seats.iter_mut().find(|s| s.is_empty()) {
+                        *slot = stu_name.clone();
+                        already_seated.insert(stu_name.clone());
+                        let sid = self.stations[idx].id.clone();
+                        let seats_clone = self.stations[idx].seats.clone();
+                        self.classes[self.active_class_idx]
+                            .station_seats
+                            .insert(sid, seats_clone);
+                        changed_save = true;
+                    }
+                }
+            }
+        }
+
+        // Bước 2: Với các máy chưa có sơ đồ chỗ ngồi của lớp này (VD lần đầu chọn lớp hoặc có máy mới kết nối),
+        // tự động xếp các học sinh còn lại của lớp vào các ghế còn trống theo thứ tự danh sách!
         if !cleared_manually && !uninitialized_station_indices.is_empty() {
             let unseated: Vec<String> = all_class_names
                 .into_iter()
@@ -1559,7 +1882,7 @@ impl AppState {
             let mut cursor = 0usize;
             for idx in uninitialized_station_indices {
                 for slot in 0..seats_per {
-                    if cursor < unseated.len() {
+                    if self.stations[idx].seats[slot].is_empty() && cursor < unseated.len() {
                         self.stations[idx].seats[slot] = unseated[cursor].clone();
                         cursor += 1;
                     }

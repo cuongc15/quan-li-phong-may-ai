@@ -58,6 +58,14 @@ pub struct PersistedData {
     pub puzzle_keyword: String,
     #[serde(default)]
     pub puzzle_tiles: Vec<crate::model::PuzzleTile>,
+    #[serde(default)]
+    pub synced_lan_sub_ids: Vec<String>,
+    #[serde(default = "default_true")]
+    pub lan_exam_auto_tx: bool,
+    #[serde(default)]
+    pub lan_exam_tx_col: usize,
+    #[serde(default)]
+    pub hide_seated_in_sidebar: bool,
 }
 
 pub fn data_root() -> PathBuf {
@@ -150,6 +158,10 @@ pub fn save_state(state: &AppState) -> Result<(), String> {
         puzzle_topic: state.puzzle.topic.clone(),
         puzzle_keyword: state.puzzle.keyword.clone(),
         puzzle_tiles: state.puzzle.tiles.clone(),
+        synced_lan_sub_ids: state.synced_lan_sub_ids.iter().cloned().collect(),
+        lan_exam_auto_tx: state.lan_exam_auto_tx,
+        lan_exam_tx_col: state.lan_exam_tx_col,
+        hide_seated_in_sidebar: state.hide_seated_in_sidebar,
     };
     let json = serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?;
     let path = state_file();
@@ -234,6 +246,10 @@ pub fn load_state_into(state: &mut AppState) -> bool {
     state.view_opts.map_fit_all = data.map_fit_all;
     state.report_cfg = data.report_cfg;
     state.auto_grade_by_class = data.auto_grade_by_class;
+    state.synced_lan_sub_ids = data.synced_lan_sub_ids.into_iter().collect();
+    state.lan_exam_auto_tx = data.lan_exam_auto_tx;
+    state.lan_exam_tx_col = data.lan_exam_tx_col;
+    state.hide_seated_in_sidebar = data.hide_seated_in_sidebar;
 
     let cur_level = state.settings.education_level;
     if !data.game_grade_banks.is_empty() {

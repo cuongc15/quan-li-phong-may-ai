@@ -217,14 +217,50 @@ fn draw_lan_exam_portal(ui: &mut Ui, state: &mut AppState) {
         ui.horizontal_wrapped(|ui| {
             if ui
                 .add(
-                    egui::Button::new(RichText::new("📝 Tạo / Nạp đề thi (Word .docx / PDF / Văn bản)").strong().color(Color32::WHITE))
+                    egui::Button::new(
+                        RichText::new("📂 Nạp đề trực tiếp từ tệp (Word .docx / .txt / .json)")
+                            .strong()
+                            .color(Color32::WHITE),
+                    )
+                    .fill(OK),
+                )
+                .clicked()
+            {
+                if let Some(path) = crate::exam_server::pick_exam_file_dialog() {
+                    let def_grade = state.settings.education_level.default_grade();
+                    match state.exam_web.import_exam_file(
+                        &path,
+                        &teacher_display,
+                        def_grade,
+                        state.lan_exam_import_dur,
+                    ) {
+                        Ok((eid, code, title, mc, es)) => {
+                            state.lan_exam_selected_id = eid;
+                            let detail = if es > 0 {
+                                format!("{mc} câu trắc nghiệm + {es} câu tự luận")
+                            } else {
+                                format!("{mc} câu trắc nghiệm")
+                            };
+                            state.toast(
+                                format!("✔ Đã nạp đề '{title}' ({detail}, Mã phòng: {code}) vào Phòng thi LAN!"),
+                                false,
+                            );
+                        }
+                        Err(e) => state.toast(e, true),
+                    }
+                }
+            }
+
+            if ui
+                .add(
+                    egui::Button::new(RichText::new("📝 Trình soạn đề Web (PDF / Ảnh / Sửa đề)").strong().color(Color32::WHITE))
                         .fill(ACCENT),
                 )
                 .clicked()
             {
                 let u = state.exam_web.teacher_url("create_exam", &teacher_display, &school_display);
                 open_local_browser_url(&u);
-                state.toast("Đã mở trình tạo đề 'Giáo viên thời đại AI' trên trình duyệt!", false);
+                state.toast("Đã mở trình soạn đề 'Giáo viên thời đại AI' trên trình duyệt!", false);
             }
 
             if ui
@@ -301,6 +337,37 @@ fn draw_lan_exam_portal(ui: &mut Ui, state: &mut AppState) {
                 });
             ui.checkbox(&mut state.lan_exam_block_usb, "Tự khóa USB khi phát đề");
             ui.separator();
+            if ui
+                .checkbox(&mut state.lan_exam_auto_tx, "✔ Tự điền điểm vào cột TX")
+                .on_hover_text("Ngay khi học sinh bấm Nộp bài kiểm tra, hệ thống tự chấm và tự ghi điểm vào cột Thường xuyên (TX) trong Danh sách & Sổ điểm")
+                .changed()
+            {
+                state.mark_dirty();
+            }
+            let tx_lbl = match state.lan_exam_tx_col {
+                0 => "Tự động TX trống".to_string(),
+                n => format!("TX {n}"),
+            };
+            egui::ComboBox::from_id_salt("lan_exam_tx_col_cb")
+                .selected_text(tx_lbl)
+                .width(122.0)
+                .show_ui(ui, |ui| {
+                    if ui
+                        .selectable_value(&mut state.lan_exam_tx_col, 0, "Tự động TX trống")
+                        .changed()
+                    {
+                        state.mark_dirty();
+                    }
+                    for n in 1..=4usize {
+                        if ui
+                            .selectable_value(&mut state.lan_exam_tx_col, n, format!("Ghi vào TX {n}"))
+                            .changed()
+                        {
+                            state.mark_dirty();
+                        }
+                    }
+                });
+            ui.separator();
 
             // Chuyển nhanh 1 bộ câu hỏi từ Ngân hàng câu hỏi sẵn có sang Phòng thi LAN
             if !state.quizzes.is_empty() {
@@ -367,9 +434,9 @@ fn draw_lan_exam_portal(ui: &mut Ui, state: &mut AppState) {
                         ui.add_space(4.0);
                         ui.label(
                             RichText::new(
-                                "1) Bấm '📝 Tạo / Nạp đề thi (Word .docx / PDF / Văn bản)' phía trên để tải đề từ Word/PDF hoặc dán văn bản.\n\
-                                 2) Hoặc bấm '📥 Đưa vào Phòng thi LAN' để chuyển nhanh đề từ Ngân hàng câu hỏi sẵn có.\n\
-                                 3) Ngay khi lưu đề, đề sẽ tự hiện ở đây để bạn phát xuống toàn bộ phòng máy chỉ bằng 1 nút!",
+                                "1) Bấm nút xanh '📂 Nạp đề trực tiếp từ tệp (Word .docx / .txt / .json)' phía trên để chọn tệp đề nạp thẳng vào đây.\n\
+                                 2) Hoặc bấm '📝 Trình soạn đề Web' để nạp đề từ PDF / ảnh chụp hoặc chỉnh sửa chi tiết.\n\
+                                 3) Hoặc bấm '📥 Đưa vào Phòng thi LAN' để chuyển nhanh đề từ Ngân hàng câu hỏi sẵn có!",
                             )
                             .size(12.0)
                             .color(MUTED),
@@ -441,6 +508,33 @@ fn draw_lan_exam_portal(ui: &mut Ui, state: &mut AppState) {
                         .size(14.0)
                         .color(BLUE3),
                 );
+                if ui
+                    .add(
+                        egui::Button::new(RichText::new("📥 Ghi điểm vào Sổ điểm (cột TX)").strong().size(11.5).color(Color32::WHITE))
+                            .fill(OK),
+                    )
+                    .on_hover_text("Đồng bộ ngay toàn bộ điểm các bài nộp của đề này vào cột Thường xuyên (TX) trong Danh sách & Sổ điểm")
+                    .clicked()
+                {
+                    let eid_c = ex.id.clone();
+                    let (stu_n, sub_n) = state.sync_lan_submissions_to_gradebook(Some(&eid_c), true);
+                    if stu_n > 0 {
+                        let col_desc = if state.lan_exam_tx_col == 0 {
+                            "cột TX trống".to_string()
+                        } else {
+                            format!("TX {}", state.lan_exam_tx_col)
+                        };
+                        state.toast(
+                            format!("✔ Đã tự động ghi điểm ({sub_n} bài nộp → {stu_n} học sinh) vào {col_desc} trong Sổ điểm!"),
+                            false,
+                        );
+                    } else {
+                        state.toast(
+                            "Chưa khớp được học sinh nào với Danh sách lớp (hãy kiểm tra tên lớp / xếp chỗ trên Sơ đồ).",
+                            true,
+                        );
+                    }
+                }
                 if ui.small_button("Mở chấm tự luận / Xuất Excel").clicked() {
                     let u = state.exam_web.teacher_url("manage_exams", &teacher_display, &school_display);
                     open_local_browser_url(&u);
@@ -477,6 +571,7 @@ fn draw_lan_exam_portal(ui: &mut Ui, state: &mut AppState) {
                             ui.label(RichText::new("TL").strong());
                             ui.label(RichText::new("Tổng điểm").strong());
                             ui.label(RichText::new("Rời tab").strong());
+                            ui.label(RichText::new("Sổ điểm").strong());
                             ui.end_row();
 
                             for (i, s) in subs.iter().enumerate() {
@@ -496,6 +591,11 @@ fn draw_lan_exam_portal(ui: &mut Ui, state: &mut AppState) {
                                 ui.label(RichText::new(format!("{:.2}", s.score)).strong().color(sc_col));
                                 let v_col = if s.violations > 0 { DANGER } else { MUTED };
                                 ui.label(RichText::new(format!("{} lần", s.violations)).color(v_col));
+                                if state.synced_lan_sub_ids.contains(&s.id) {
+                                    ui.label(RichText::new("✔ Đã ghi TX").size(11.5).strong().color(OK));
+                                } else {
+                                    ui.label(RichText::new("Chưa ghi").size(11.0).color(MUTED));
+                                }
                                 ui.end_row();
                             }
                         });
@@ -664,10 +764,16 @@ pub fn draw_quiz_tab(ui: &mut Ui, state: &mut AppState) {
             ui.horizontal(|ui| {
                 ui.add(
                     egui::TextEdit::singleline(&mut state.quiz_import_path)
-                        .desired_width(185.0)
-                        .hint_text("Đường dẫn đề .json / .txt"),
+                        .desired_width(155.0)
+                        .hint_text("Đường dẫn .docx / .txt / .json"),
                 );
-                if ui.small_button("📥 Nhập đề").clicked() {
+                if ui.small_button("📂 Chọn tệp").clicked() {
+                    if let Some(p) = crate::exam_server::pick_exam_file_dialog() {
+                        state.quiz_import_path = p.display().to_string();
+                        import_quiz_file(state);
+                    }
+                }
+                if ui.small_button("📥 Nhập").clicked() {
                     import_quiz_file(state);
                 }
             });
@@ -4502,6 +4608,7 @@ pub fn parse_bulk_rosters(
     let mut cur_students: Vec<StudentRecord> = Vec::new();
     let mut header_name_col: Option<usize> = None;
     let mut header_given_col: Option<usize> = None;
+    let mut header_station_col: Option<usize> = None;
     let mut score_cols: Vec<usize> = Vec::new();
 
     let flush_current = |out: &mut Vec<ClassRoster>, cname: &mut Option<String>, stus: &mut Vec<StudentRecord>| {
@@ -4551,11 +4658,12 @@ pub fn parse_bulk_rosters(
             cur_class_name = Some(new_cls);
             header_name_col = None;
             header_given_col = None;
+            header_station_col = None;
             score_cols.clear();
             continue;
         }
 
-        // 2. Kiểm tra dòng tiêu đề cột (VD: "Số TT,Họ và tên học sinh,Ngày sinh,ĐĐG TX,,ĐĐG GK...")
+        // 2. Kiểm tra dòng tiêu đề cột (VD: "Số TT,Họ và tên học sinh,Mã máy,Ngày sinh,ĐĐG TX,,ĐĐG GK...")
         let low_cells: Vec<String> = cells.iter().map(|c| c.trim().to_lowercase()).collect();
         if low_cells.iter().any(|c| {
             c == "số tt"
@@ -4572,6 +4680,22 @@ pub fn parse_bulk_rosters(
             if header_given_col == header_name_col {
                 header_given_col = None;
             }
+            header_station_col = low_cells.iter().position(|c| {
+                c == "mã máy"
+                    || c == "ma may"
+                    || c == "số máy"
+                    || c == "so may"
+                    || c == "tên máy"
+                    || c == "ten may"
+                    || c == "máy"
+                    || c == "may"
+                    || c == "pc"
+                    || c == "vị trí"
+                    || c == "vi tri"
+                    || c == "chỗ ngồi"
+                    || c.contains("mã máy")
+                    || c.contains("số máy")
+            });
             score_cols.clear();
             for (ci, h) in low_cells.iter().enumerate() {
                 if h.contains("đđg tx") || h.starts_with("tx") || h == "điểm" || h.contains("thường xuyên") {
@@ -4638,14 +4762,41 @@ pub fn parse_bulk_rosters(
             };
 
             if let Some(full_name) = name_opt {
+                let mut assigned_station = String::new();
+                if let Some(stc) = header_station_col {
+                    if let Some(raw_st) = cells.get(stc) {
+                        if let Some((_, code)) = crate::model::normalize_station_code(raw_st) {
+                            assigned_station = code;
+                        }
+                    }
+                } else {
+                    // Tự động nhận diện ô chứa mã máy rõ ràng (VD: "may01", "Máy 07", "PC12") kể cả khi bảng không có dòng tiêu đề
+                    for (ci, cell) in cells.iter().enumerate().skip(1) {
+                        if Some(ci) == header_name_col || Some(ci) == header_given_col {
+                            continue;
+                        }
+                        let cl = cell.trim().to_lowercase();
+                        if cl.starts_with("may") || cl.starts_with("máy") || cl.starts_with("pc") {
+                            if let Some((_, code)) = crate::model::normalize_station_code(cell) {
+                                assigned_station = code;
+                                break;
+                            }
+                        }
+                    }
+                }
                 let mut scores = Vec::new();
                 if include_scores {
                     let cols_to_read: Vec<usize> = if !score_cols.is_empty() {
                         score_cols.clone()
                     } else {
-                        (3..cells.len().min(7)).collect()
+                        (3..cells.len().min(7))
+                            .filter(|&i| Some(i) != header_station_col)
+                            .collect()
                     };
                     for sc_i in cols_to_read {
+                        if Some(sc_i) == header_station_col {
+                            continue;
+                        }
                         if let Some(raw_sc) = cells.get(sc_i) {
                             let norm = raw_sc.trim().replace(',', ".");
                             if let Ok(val) = norm.parse::<f32>() {
@@ -4665,11 +4816,35 @@ pub fn parse_bulk_rosters(
                     present: true,
                     scores,
                     score_cells,
+                    assigned_station,
                     note: String::new(),
                     picked_this_round: false,
                 });
             }
             continue;
+        }
+
+        // 3B. Dòng không có STT nhưng có Tên + Mã máy (VD: "Lê Thiên Ân, may01" hoặc "Lê Thiên Ân\tmay01")
+        if cells.len() >= 2 && looks_like_vn_name(cells[0].trim()) && cells[0].trim().split_whitespace().count() >= 2 {
+            let mut assigned_station = String::new();
+            for cell in cells.iter().skip(1) {
+                if let Some((_, code)) = crate::model::normalize_station_code(cell) {
+                    assigned_station = code;
+                    break;
+                }
+            }
+            if !assigned_station.is_empty() {
+                cur_students.push(StudentRecord {
+                    name: cells[0].split_whitespace().collect::<Vec<_>>().join(" "),
+                    present: true,
+                    scores: vec![],
+                    score_cells: vec![],
+                    assigned_station,
+                    note: String::new(),
+                    picked_this_round: false,
+                });
+                continue;
+            }
         }
 
         // 4. Dòng đơn giản chỉ có 1 cột họ tên (dán nhanh danh sách tên học sinh)
@@ -4685,6 +4860,7 @@ pub fn parse_bulk_rosters(
                     present: true,
                     scores: vec![],
                     score_cells: vec![],
+                    assigned_station: String::new(),
                     note: String::new(),
                     picked_this_round: false,
                 });
@@ -4717,24 +4893,32 @@ fn clean_student_line(raw: &str) -> Option<String> {
     }
 }
 
-/// Mở hộp thoại chọn tệp danh sách học sinh (.xlsx, .xls, .csv, .txt) và đọc thành chuỗi UTF-8
-/// (giải nén trực tiếp cả nhiều Sheet trong tệp Excel `.xlsx` mà không bắt buộc máy phải cài Office).
-fn pick_and_read_roster_file() -> Option<(std::path::PathBuf, String)> {
+/// Mở hộp thoại chọn tệp danh sách học sinh (.xlsx, .xls, .csv, .txt) chuẩn UTF-8 luôn nổi trên màn hình
+/// và đọc thành chuỗi UTF-8 (giải nén trực tiếp cả nhiều Sheet trong tệp Excel `.xlsx` không cần cài Office).
+pub fn pick_and_read_roster_file() -> Option<(std::path::PathBuf, String)> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        let pick_ps = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; \
-             Add-Type -AssemblyName System.Windows.Forms; \
+        let tmp = std::env::temp_dir().join(format!("qlpm_pick_roster_{}.txt", std::process::id()));
+        let _ = std::fs::remove_file(&tmp);
+        let tmp_esc = tmp.display().to_string().replace('\'', "''");
+        let pick_ps = format!(
+            "Add-Type -AssemblyName System.Windows.Forms; \
+             $f=New-Object System.Windows.Forms.Form; $f.TopMost=$true; $f.StartPosition='CenterScreen'; $f.Opacity=0; $f.ShowInTaskbar=$false; \
              $d=New-Object System.Windows.Forms.OpenFileDialog; \
-             $d.Title='Chọn tệp Sổ điểm / Danh sách học sinh (Excel, CSV, TXT)'; \
+             $d.Title='Chọn tệp Danh sách học sinh / Sổ điểm kèm mã máy (Excel .xlsx, CSV, TXT)'; \
              $d.Filter='Tệp danh sách (*.xlsx;*.csv;*.txt)|*.xlsx;*.csv;*.txt|Tất cả tệp (*.*)|*.*'; \
-             if($d.ShowDialog() -eq 'OK'){ Write-Output $d.FileName }";
-        let out = std::process::Command::new("powershell")
-            .args(["-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-Command", pick_ps])
+             if($d.ShowDialog($f) -eq [System.Windows.Forms.DialogResult]::OK){{ \
+                 [System.IO.File]::WriteAllText('{tmp_esc}', $d.FileName, [System.Text.UTF8Encoding]::new($false)) \
+             }}; \
+             $f.Dispose()"
+        );
+        let _ = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-Command", &pick_ps])
             .creation_flags(0x0800_0000)
-            .output()
-            .ok()?;
-        let path_str = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            .status();
+        let path_str = std::fs::read_to_string(&tmp).ok().map(|s| s.trim().to_string()).unwrap_or_default();
+        let _ = std::fs::remove_file(&tmp);
         if path_str.is_empty() {
             return None;
         }
@@ -4861,7 +5045,30 @@ pub fn apply_imported_rosters(
             .iter()
             .position(|c| c.name.eq_ignore_ascii_case(&new_cls.name))
         {
-            state.classes[pos].students = new_cls.students;
+            let has_station_codes = new_cls.students.iter().any(|s| !s.assigned_station.is_empty());
+            // Giữ lại điểm cũ của học sinh trùng tên nếu bản nhập mới không mang điểm
+            let old_scores: std::collections::HashMap<String, (Vec<f32>, Vec<String>, String)> = state.classes[pos]
+                .students
+                .iter()
+                .map(|s| (s.name.trim().to_lowercase(), (s.scores.clone(), s.score_cells.clone(), s.note.clone())))
+                .collect();
+            let mut merged_students = new_cls.students;
+            for st in &mut merged_students {
+                if st.score_cells.is_empty() && st.scores.is_empty() {
+                    if let Some((osc, ocells, onote)) = old_scores.get(&st.name.trim().to_lowercase()) {
+                        st.scores = osc.clone();
+                        st.score_cells = ocells.clone();
+                        if st.note.is_empty() {
+                            st.note = onote.clone();
+                        }
+                    }
+                }
+            }
+            state.classes[pos].students = merged_students;
+            if has_station_codes {
+                state.classes[pos].station_seats.clear();
+                state.classes[pos].seats_cleared_manually = false;
+            }
             state.classes[pos].ensure_score_grid();
             last_idx = pos;
         } else {
@@ -4874,6 +5081,7 @@ pub fn apply_imported_rosters(
     state.active_class_idx = if replace_all { 0 } else { last_idx };
     state.picker_picked_idx = None;
     state.picker_display = "?".into();
+    state.apply_active_class_to_map(true);
     state.mark_dirty();
     let _ = persistence::save_state(state);
     (cls_count, stu_count)
@@ -5369,6 +5577,7 @@ pub fn draw_students_tab(ui: &mut Ui, state: &mut AppState) {
                         present: true,
                         scores: vec![],
                         score_cells: vec![String::new(); n_cols],
+                        assigned_station: String::new(),
                         note: String::new(),
                         picked_this_round: false,
                     });
@@ -5517,12 +5726,13 @@ pub fn draw_students_tab(ui: &mut Ui, state: &mut AppState) {
 
                 egui::Grid::new("excel_gradebook_tbl")
                     .striped(true)
-                    .num_columns(5 + n_cols + 1)
+                    .num_columns(6 + n_cols + 1)
                     .spacing([6.0, 4.0])
                     .show(ui, |ui| {
                         // DÒNG TIÊU ĐỀ BẢNG ĐIỂM (sửa trực tiếp tên cột + nút xóa cột)
                         ui.label(RichText::new("STT").strong().color(BLUE3));
                         ui.label(RichText::new("Họ và tên học sinh").strong().color(BLUE3));
+                        ui.label(RichText::new("Mã máy").strong().color(BLUE3));
                         ui.label(RichText::new("Có mặt").strong().color(BLUE3));
 
                         let can_del_col = n_cols > 1;
@@ -5563,6 +5773,18 @@ pub fn draw_students_tab(ui: &mut Ui, state: &mut AppState) {
 
                             if ui
                                 .add(egui::TextEdit::singleline(&mut st.name).desired_width(185.0))
+                                .changed()
+                            {
+                                dirty = true;
+                            }
+
+                            if ui
+                                .add(
+                                    egui::TextEdit::singleline(&mut st.assigned_station)
+                                        .desired_width(58.0)
+                                        .hint_text("may01"),
+                                )
+                                .on_hover_text("Mã máy học sinh ngồi (VD: may01, may07...)")
                                 .changed()
                             {
                                 dirty = true;
@@ -5906,11 +6128,13 @@ fn export_quiz_files(state: &mut AppState, idx: usize) {
 
 fn import_quiz_file(state: &mut AppState) {
     let raw = state.quiz_import_path.trim().trim_matches('"');
-    if raw.is_empty() {
-        state.toast("Vui lòng nhập đường dẫn tệp đề (.json hoặc .txt).", true);
-        return;
-    }
-    let path = {
+    let path = if raw.is_empty() {
+        let Some(p) = crate::exam_server::pick_exam_file_dialog() else {
+            return;
+        };
+        state.quiz_import_path = p.display().to_string();
+        p
+    } else {
         let p = std::path::PathBuf::from(raw);
         if p.exists() {
             p
@@ -5918,90 +6142,16 @@ fn import_quiz_file(state: &mut AppState) {
             persistence::exports_dir().join(raw)
         }
     };
-    let Ok(content) = std::fs::read_to_string(&path) else {
-        state.toast(format!("Không đọc được tệp: {}", path.display()), true);
-        return;
-    };
-    let clean = content.trim_start_matches('\u{feff}');
-    if let Ok(qz) = serde_json::from_str::<QuizSet>(clean) {
-        state.quizzes.push(qz);
-        state.selected_quiz_idx = state.quizzes.len() - 1;
-        state.mark_dirty();
-        state.toast("Đã nhập bộ câu hỏi từ tệp JSON thành công!", false);
-        return;
-    }
-
-    // Phân tích tệp văn bản .txt định dạng Câu 1: ... A. ... B. ... C. ... D. ... Đáp án: A
-    let mut questions = Vec::new();
-    let mut cur_q = String::new();
-    let mut opts = [String::new(), String::new(), String::new(), String::new()];
-    let mut corr = 0usize;
-    let flush = |q: &mut String, o: &mut [String; 4], c: &mut usize, out: &mut Vec<QuizQuestion>| {
-        if !q.trim().is_empty() && o.iter().any(|x| !x.is_empty()) {
-            for (k, item) in o.iter_mut().enumerate() {
-                if item.is_empty() {
-                    *item = format!("Phương án {}", ['A', 'B', 'C', 'D'][k]);
-                }
-            }
-            out.push(QuizQuestion {
-                text: q.trim().to_string(),
-                options: o.clone(),
-                correct: *c,
-            });
+    let def_grade = state.settings.education_level.default_grade();
+    match crate::exam_server::parse_file_to_quiz_set(&path, def_grade) {
+        Ok(qz) => {
+            let cnt = qz.questions.len();
+            let title = qz.title.clone();
+            state.quizzes.push(qz);
+            state.selected_quiz_idx = state.quizzes.len() - 1;
+            state.mark_dirty();
+            state.toast(format!("✔ Đã nạp '{title}' ({cnt} câu hỏi) từ tệp thành công!"), false);
         }
-        q.clear();
-        *o = [String::new(), String::new(), String::new(), String::new()];
-        *c = 0;
-    };
-
-    for line in clean.lines() {
-        let l = line.trim();
-        if l.is_empty() || l.starts_with("---") || l.starts_with("ĐỀ ") || l.starts_with("Môn:") {
-            continue;
-        }
-        let low = l.to_lowercase();
-        if low.starts_with("câu ") {
-            flush(&mut cur_q, &mut opts, &mut corr, &mut questions);
-            cur_q = l.splitn(2, [':', '.']).nth(1).unwrap_or(l).trim().to_string();
-        } else if l.starts_with("A.") || l.starts_with("A)") {
-            opts[0] = l[2..].trim().to_string();
-        } else if l.starts_with("B.") || l.starts_with("B)") {
-            opts[1] = l[2..].trim().to_string();
-        } else if l.starts_with("C.") || l.starts_with("C)") {
-            opts[2] = l[2..].trim().to_string();
-        } else if l.starts_with("D.") || l.starts_with("D)") {
-            opts[3] = l[2..].trim().to_string();
-        } else if low.starts_with("đáp án") || low.starts_with("dap an") {
-            if let Some(ans) = l.split(':').nth(1) {
-                corr = match ans.trim().chars().next().unwrap_or('A').to_ascii_uppercase() {
-                    'B' => 1,
-                    'C' => 2,
-                    'D' => 3,
-                    _ => 0,
-                };
-            }
-        } else if !cur_q.is_empty() && opts[0].is_empty() {
-            cur_q.push(' ');
-            cur_q.push_str(l);
-        }
-    }
-    flush(&mut cur_q, &mut opts, &mut corr, &mut questions);
-
-    if questions.is_empty() {
-        state.toast("Không nhận diện được câu hỏi trong tệp (hãy dùng định dạng Câu 1: / A. / B. / C. / D. / Đáp án:).", true);
-    } else {
-        let fname = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "Đề nhập".into());
-        let cnt = questions.len();
-        state.quizzes.push(QuizSet {
-            id: format!("imp_{}", state.quizzes.len() + 1),
-            subject: "Tin học".into(),
-            grade: state.settings.education_level.default_grade().into(),
-            lesson: fname.clone(),
-            title: fname,
-            questions,
-        });
-        state.selected_quiz_idx = state.quizzes.len() - 1;
-        state.mark_dirty();
-        state.toast(format!("Đã nhập thành công {cnt} câu hỏi từ tệp văn bản!"), false);
+        Err(e) => state.toast(e, true),
     }
 }

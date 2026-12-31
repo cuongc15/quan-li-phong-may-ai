@@ -219,6 +219,26 @@ impl eframe::App for LabConsoleApp {
         // Poll real LAN events from connected MayTram.exe workstations
         self.poll_real_lan(ctx);
 
+        // Tự động đồng bộ điểm bài kiểm tra Phòng thi AI nội bộ LAN vào cột Thường xuyên (TX) trong Sổ điểm
+        let exam_ver = self.state.exam_web.store_version();
+        if exam_ver != self.state.last_exam_store_ver {
+            self.state.last_exam_store_ver = exam_ver;
+            if self.state.lan_exam_auto_tx {
+                let (stu_n, sub_n) = self.state.sync_lan_submissions_to_gradebook(None, false);
+                if stu_n > 0 {
+                    let col_desc = if self.state.lan_exam_tx_col == 0 {
+                        "cột TX trống".to_string()
+                    } else {
+                        format!("TX {}", self.state.lan_exam_tx_col)
+                    };
+                    self.state.toast(
+                        format!("✔ Tự động ghi điểm {sub_n} bài nộp mới ({stu_n} HS) vào {col_desc} trong Sổ điểm!"),
+                        false,
+                    );
+                }
+            }
+        }
+
         // Tự động loại bỏ máy ngoại tuyến nếu auto_remove_offline đang bật — có thời gian ân hạn 18 giây
         // để máy trạm chỉ chớp mạng hoặc tự nâng cấp/khởi động lại KHÔNG bị văng khỏi sơ đồ phòng máy.
         if self.state.settings.auto_remove_offline {

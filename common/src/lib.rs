@@ -5,10 +5,18 @@ pub mod capture;
 pub mod license;
 pub mod proto;
 
-pub const VERSION: &str = "16.8.3";
+pub const VERSION: &str = "16.8.5";
 pub const BUILD_DATE: &str = "31/12/2026";
 /// Nhật ký phiên bản hiển thị tại mục Giới thiệu / Thông tin phiên bản (không gắn vào tên phần mềm).
 pub const RELEASE_CHANGELOG: &[(&str, &str)] = &[
+    (
+        "16.8.5",
+        "Nâng cấp toàn diện Sơ đồ chỗ ngồi, nhập Excel kèm mã máy và tự động ghi điểm Thường xuyên (TX): xếp lại dãy bàn luôn giữ nguyên vị trí theo số máy (hiển thị ô trống dự phòng cho máy ngoại tuyến như may06); bổ sung nút '📂 Nạp Excel kèm mã máy' xếp thẳng học sinh vào đúng máy & thêm cột Mã máy trong Sổ điểm; danh sách bên phải hiển thị nhãn tên máy bên cạnh học sinh đã xếp + nút 'Ẩn HS đã xếp chỗ' (cả trong hộp thoại chọn ghế); tự động chấm và điền điểm bài kiểm tra Phòng thi LAN vào cột Thường xuyên (TX 1/2/3/4 hoặc tự chọn TX trống) ngay khi học sinh nộp bài.",
+    ),
+    (
+        "16.8.4",
+        "Bổ sung tính năng Nạp đề thi trực tiếp từ tệp (Word .docx, .txt, .json) ngay trong giao diện Quản lí phòng máy AI (cả tab Phòng thi AI nội bộ LAN lẫn Trắc nghiệm nhanh): mở hộp thoại chọn tệp chuẩn UTF-8 luôn nổi trên màn hình, tự đọc trực tiếp Word .docx không cần cài Office, tự nhận diện phương án nhiều dòng/chung dòng, đáp án gạch chân/chữ đỏ/dấu *, dòng Đáp án, bảng Đáp án cuối đề và cả phần Tự luận.",
+    ),
     (
         "16.8.3",
         "Khắc phục triệt để lỗi một số máy trạm không tự khởi động ngầm cùng Windows và vẫn hiện tên cũ 'Ver 16.1': nâng cấp cơ chế tự khởi động 3 lớp bền vững (Task Scheduler Admin -AtLogOn không khóa cứng tên máy/user cũ + dự phòng HKCU\\Run & Startup .lnk tự nhường bản Admin 4.5s + xóa cờ StartupApproved bị chặn), bản Admin tự tiếp quản nếu chạy sau bản thường, và tự động cập nhật đồng bộ DisplayName/DisplayVersion trong Windows Registry cả khi nâng cấp từ xa qua LAN lẫn khi khởi động.",

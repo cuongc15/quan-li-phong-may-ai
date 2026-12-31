@@ -1473,6 +1473,41 @@ fn draw_classroom_map(ui: &mut Ui, state: &mut AppState) {
                 if ui.button("Xếp chỗ tự động").clicked() {
                     auto_assign_students_to_map(state);
                 }
+                if ui
+                    .add(
+                        egui::Button::new(RichText::new("📂 Nạp Excel kèm mã máy").strong().color(Color32::WHITE))
+                            .fill(OK),
+                    )
+                    .on_hover_text("Chọn tệp Excel (.xlsx) / CSV có cột Họ tên + Mã máy (VD: may01, may02...) để nạp lớp và xếp thẳng vào từng máy")
+                    .clicked()
+                {
+                    if let Some((path, content)) = crate::views_learning::pick_and_read_roster_file() {
+                        let fallback_cls = state
+                            .classes
+                            .get(state.active_class_idx)
+                            .map(|c| c.name.clone())
+                            .filter(|s| !s.is_empty())
+                            .or_else(|| path.file_stem().map(|s| s.to_string_lossy().to_string()))
+                            .unwrap_or_else(|| "Lớp mới".into());
+                        let parsed = crate::views_learning::parse_bulk_rosters(&content, &fallback_cls, false);
+                        if parsed.is_empty() {
+                            state.toast("Không tìm thấy danh sách học sinh hợp lệ trong tệp Excel/CSV.", true);
+                        } else {
+                            let with_code: usize = parsed
+                                .iter()
+                                .flat_map(|c| c.students.iter())
+                                .filter(|s| !s.assigned_station.is_empty())
+                                .count();
+                            let (c_cnt, s_cnt) = crate::views_learning::apply_imported_rosters(state, parsed, false);
+                            state.toast(
+                                format!(
+                                    "✔ Đã nạp {c_cnt} lớp ({s_cnt} HS · {with_code} HS có mã máy) và tự động xếp chỗ lên sơ đồ!"
+                                ),
+                                false,
+                            );
+                        }
+                    }
+                }
                 if ui.button("Xóa xếp chỗ").clicked() {
                     let lan_only = state.lan_only_mode;
                     for st in &mut state.stations {
@@ -1542,39 +1577,79 @@ fn draw_classroom_map(ui: &mut Ui, state: &mut AppState) {
                 let cls_name = state.classes.get(state.active_class_idx).map(|c| c.name.clone()).unwrap_or_default();
                 ui.label(RichText::new(format!("{cls_name} — Chỗ ngồi")).strong().color(BLUE3));
                 ui.label(RichText::new("Bấm vào ghế trên sơ đồ để gán HS.").size(11.5).color(MUTED));
+                if ui
+                    .checkbox(&mut state.hide_seated_in_sidebar, "Ẩn HS đã xếp chỗ")
+                    .on_hover_text("Chỉ hiển thị những học sinh chưa có chỗ ngồi ở danh sách bên phải")
+                    .changed()
+                {
+                    state.mark_dirty();
+                }
                 ui.separator();
 
-                let seated: std::collections::HashSet<String> = state
-                    .stations
-                    .iter()
-                    .filter(|s| !state.lan_only_mode || s.is_real_lan)
-                    .flat_map(|s| s.seats.iter().filter(|n| !n.is_empty()).cloned())
-                    .collect();
+                let mut seated_station: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+                for st in state.stations.iter().filter(|s| !state.lan_only_mode || s.is_real_lan) {
+                    for n in &st.seats {
+                        if !n.is_empty() {
+                            seated_station.entry(n.clone()).or_insert_with(|| st.name.clone());
+                        }
+                    }
+                }
 
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     if let Some(cls) = state.classes.get(state.active_class_idx) {
-                        let unseated: Vec<&str> = cls
+                        let unseated: Vec<(&str, &str)> = cls
                             .students
                             .iter()
-                            .map(|s| s.name.as_str())
-                            .filter(|n| !seated.contains(*n))
+                            .filter(|s| !seated_station.contains_key(&s.name))
+                            .map(|s| (s.name.as_str(), s.assigned_station.as_str()))
                             .collect();
                         ui.label(RichText::new(format!("CHƯA CÓ CHỖ ({})", unseated.len())).size(11.0).strong().color(MUTED));
-                        for name in &unseated {
+                        for (name, hint) in &unseated {
                             egui::Frame::NONE
                                 .fill(Color32::from_rgb(0xEF, 0xF6, 0xFF))
                                 .stroke(Stroke::new(1.0_f32, Color32::from_rgb(0xBF, 0xDB, 0xFE)))
                                 .corner_radius(6.0)
                                 .inner_margin(egui::Margin::symmetric(8, 4))
                                 .show(ui, |ui| {
-                                    ui.label(RichText::new(*name).size(12.0));
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label(RichText::new(*name).size(12.0));
+                                        if !hint.is_empty() {
+                                            ui.label(
+                                                RichText::new(format!("[{hint} · trống]"))
+                                                    .size(10.5)
+                                                    .color(AMBER),
+                                            );
+                                        }
+                                    });
                                 });
                         }
-                        ui.add_space(8.0);
-                        ui.label(RichText::new(format!("ĐÃ XẾP CHỖ ({})", seated.len())).size(11.0).strong().color(MUTED));
-                        for s in &cls.students {
-                            if seated.contains(&s.name) {
-                                ui.label(RichText::new(format!("• {}", s.name)).size(11.5).color(MUTED));
+                        if !state.hide_seated_in_sidebar {
+                            ui.add_space(8.0);
+                            ui.label(
+                                RichText::new(format!("ĐÃ XẾP CHỖ ({})", seated_station.len()))
+                                    .size(11.0)
+                                    .strong()
+                                    .color(MUTED),
+                            );
+                            for s in &cls.students {
+                                if let Some(st_name) = seated_station.get(&s.name) {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 4.0;
+                                        ui.label(RichText::new(format!("• {}", s.name)).size(11.5).color(MUTED));
+                                        egui::Frame::NONE
+                                            .fill(Color32::from_rgb(0xE0, 0xF2, 0xFE))
+                                            .corner_radius(4.0)
+                                            .inner_margin(egui::Margin::symmetric(4, 1))
+                                            .show(ui, |ui| {
+                                                ui.label(
+                                                    RichText::new(st_name)
+                                                        .size(10.5)
+                                                        .strong()
+                                                        .color(BLUE3),
+                                                );
+                                            });
+                                    });
+                                }
                             }
                         }
                     }
@@ -1705,6 +1780,57 @@ fn draw_classroom_map(ui: &mut Ui, state: &mut AppState) {
             p.rect_filled(d_rect, 6.0 * zoom, Color32::from_rgb(0xE0, 0xE7, 0xFF));
             p.rect_stroke(d_rect, 6.0 * zoom, Stroke::new((1.5 * zoom).max(1.0), Color32::from_rgb(0x63, 0x66, 0xF1)), StrokeKind::Inside);
             p.text(d_rect.center(), Align2::CENTER_CENTER, "CỬA RA VÀO", FontId::proportional((11.0 * zoom).max(7.5)), Color32::from_rgb(0x37, 0x30, 0xA3));
+
+            // Vẽ ô giữ chỗ mờ cho các số máy đang trống / ngoại tuyến (VD: may06 nằm trống ở vị trí số 6)
+            {
+                let cols = state.view_opts.map_cols.max(2);
+                let present_nums: std::collections::HashSet<u32> = state
+                    .stations
+                    .iter()
+                    .filter(|s| (!state.lan_only_mode || s.is_real_lan) && s.num > 0)
+                    .map(|s| s.num)
+                    .collect();
+                let max_num = present_nums.iter().copied().max().unwrap_or(0).min(60);
+                let desk_w = base_desk_w * zoom;
+                let desk_h = 56.0 * zoom;
+                for num in 1..=max_num {
+                    if present_nums.contains(&num) {
+                        continue;
+                    }
+                    let (gx, gy) = AppState::desk_slot_pos((num - 1) as usize, cols);
+                    let overlaps_any = state
+                        .stations
+                        .iter()
+                        .filter(|s| !state.lan_only_mode || s.is_real_lan)
+                        .any(|s| (s.map_x - gx).abs() < 110.0 && (s.map_y - gy).abs() < 80.0);
+                    if overlaps_any {
+                        continue;
+                    }
+                    let ghost_top = origin + Vec2::new(gx * zoom, gy * zoom);
+                    let ghost_rect = Rect::from_min_size(ghost_top, Vec2::new(desk_w, desk_h));
+                    p.rect_filled(ghost_rect, 6.0 * zoom, Color32::from_rgba_unmultiplied(226, 232, 240, 115));
+                    p.rect_stroke(
+                        ghost_rect,
+                        6.0 * zoom,
+                        Stroke::new((1.2 * zoom).max(1.0), Color32::from_rgb(0x94, 0xA3, 0xB8)),
+                        StrokeKind::Inside,
+                    );
+                    p.text(
+                        ghost_rect.center() - Vec2::new(0.0, 7.0 * zoom),
+                        Align2::CENTER_CENTER,
+                        format!("may{:02}", num),
+                        FontId::proportional((10.5 * zoom).max(7.5)),
+                        Color32::from_rgb(0x64, 0x74, 0x8B),
+                    );
+                    p.text(
+                        ghost_rect.center() + Vec2::new(0.0, 8.0 * zoom),
+                        Align2::CENTER_CENTER,
+                        "(Trống / Ngoại tuyến)",
+                        FontId::proportional((8.5 * zoom).max(6.5)),
+                        MUTED,
+                    );
+                }
+            }
 
             // Draggable Desks with Monitors & Chibi Student Seats — KHÔNG GIỚI HẠN SỐ MÁY
             let mut open_seat: Option<(String, usize)> = None;

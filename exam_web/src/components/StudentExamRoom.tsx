@@ -73,7 +73,76 @@ export const StudentExamRoom: React.FC<StudentExamRoomProps> = ({
   const [activeQuestions, setActiveQuestions] = useState<Question[]>(exam.questions);
   const [currentQuestionIndex, setCurrentQuestionIndex] = useState(0);
   const [answers, setAnswers] = useState<Record<string, string>>({});
+  const [attachedFiles, setAttachedFiles] = useState<Record<string, { name: string; savedName: string; sizeKb: number }[]>>({});
+  const [uploadingEssay, setUploadingEssay] = useState(false);
+  const [uploadNotice, setUploadNotice] = useState('');
   const [flaggedQuestions, setFlaggedQuestions] = useState<Record<string, boolean>>({});
+
+  const handleUploadEssayFiles = async (questionId: string, fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+    setUploadingEssay(true);
+    setUploadNotice('');
+    const uploaded: { name: string; savedName: string; sizeKb: number }[] = [];
+    try {
+      for (const file of Array.from(fileList)) {
+        if (file.size > 20 * 1024 * 1024) {
+          setUploadNotice(`Tệp "${file.name}" vượt quá 20MB.`);
+          continue;
+        }
+        const base64: string = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => {
+            const res = String(reader.result || '');
+            const idx = res.indexOf(',');
+            resolve(idx >= 0 ? res.slice(idx + 1) : res);
+          };
+          reader.onerror = () => reject(new Error('Không đọc được tệp'));
+          reader.readAsDataURL(file);
+        });
+        const resp = await fetch('/api/lan/upload', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            examId: exam.id,
+            questionId,
+            studentName: studentName.trim() || 'HocSinh',
+            studentClass: studentClass.trim(),
+            computerNumber: computerNumber.trim(),
+            filename: file.name,
+            dataBase64: base64,
+          }),
+        });
+        if (!resp.ok) {
+          setUploadNotice(`Không gửi được tệp "${file.name}" về máy giáo viên.`);
+          continue;
+        }
+        const data = await resp.json();
+        if (data?.ok) {
+          uploaded.push({
+            name: file.name,
+            savedName: data.savedName || file.name,
+            sizeKb: Number(data.sizeKb || Math.max(1, Math.ceil(file.size / 1024))),
+          });
+        }
+      }
+      if (uploaded.length > 0) {
+        setAttachedFiles((prev) => ({
+          ...prev,
+          [questionId]: [...(prev[questionId] || []), ...uploaded],
+        }));
+        setAnswers((prev) => {
+          const cur = (prev[questionId] || '').trim();
+          const tags = uploaded.map((u) => `[TỆP ĐÍNH KÈM: ${u.savedName}]`).join('\n');
+          return { ...prev, [questionId]: cur ? `${cur}\n${tags}` : tags };
+        });
+        setUploadNotice(`✔ Đã gửi ${uploaded.length} tệp bài thực hành về máy giáo viên!`);
+      }
+    } catch {
+      setUploadNotice('Lỗi kết nối khi tải tệp bài thực hành lên máy giáo viên.');
+    } finally {
+      setUploadingEssay(false);
+    }
+  };
   const [timeLeft, setTimeLeft] = useState(exam.durationMinutes * 60);
   const [startTime, setStartTime] = useState<number>(Date.now());
 
@@ -675,17 +744,59 @@ export const StudentExamRoom: React.FC<StudentExamRoomProps> = ({
                       </div>
 
                       <textarea
-                        rows={8}
+                        rows={7}
                         value={answers[currentQ.id] || ''}
                         onChange={(e) => setAnswers({ ...answers, [currentQ.id]: e.target.value })}
-                        placeholder="Hãy gõ lời giải, các bước lập luận và kết quả bài tự luận vào đây..."
+                        placeholder="Hãy gõ lời giải tự luận vào đây, HOẶC bấm nút 'Đính kèm tệp bài thực hành' bên dưới để nộp tệp Excel (.xlsx), Word (.docx), PowerPoint (.pptx), PDF, ảnh..."
                         className="w-full p-4 rounded-xl border border-purple-200 text-sm font-normal text-slate-900 bg-white focus:outline-none focus:ring-2 focus:ring-purple-500 leading-relaxed shadow-inner"
                       />
+
+                      <div className="p-3.5 rounded-xl bg-white border border-dashed border-purple-300 space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="text-xs font-bold text-purple-900 flex items-center gap-1.5">
+                            <Upload className="w-4 h-4 text-purple-600" />
+                            <span>Nộp tệp bài thực hành / tự luận (Excel, Word, PowerPoint, PDF, Python, Ảnh...):</span>
+                          </div>
+                          <label className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold text-white cursor-pointer transition-colors ${uploadingEssay ? 'bg-slate-400' : 'bg-purple-600 hover:bg-purple-700'}`}>
+                            <Upload className="w-3.5 h-3.5" />
+                            <span>{uploadingEssay ? 'Đang gửi tệp...' : '📎 Chọn tệp nộp bài'}</span>
+                            <input
+                              type="file"
+                              multiple
+                              disabled={uploadingEssay}
+                              accept=".xlsx,.xls,.docx,.doc,.pptx,.ppt,.pdf,.txt,.py,.cpp,.pas,.sb3,.zip,.rar,.png,.jpg,.jpeg,.webp,*"
+                              onChange={(e) => {
+                                handleUploadEssayFiles(currentQ.id, e.target.files);
+                                e.target.value = '';
+                              }}
+                              className="hidden"
+                            />
+                          </label>
+                        </div>
+
+                        {uploadNotice && (
+                          <div className="text-xs font-semibold text-emerald-700">{uploadNotice}</div>
+                        )}
+
+                        {(attachedFiles[currentQ.id] || []).length > 0 && (
+                          <div className="flex flex-wrap gap-2">
+                            {(attachedFiles[currentQ.id] || []).map((f, fIdx) => (
+                              <span
+                                key={`${f.savedName}-${fIdx}`}
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-medium"
+                              >
+                                <FileText className="w-3.5 h-3.5 text-emerald-600" />
+                                <span>{f.name} ({f.sizeKb} KB)</span>
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
 
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-slate-500">
                         <span className="flex items-center gap-1 text-slate-600">
                           <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                          Bài làm tự luận sẽ tự động lưu liên tục trong quá trình gõ.
+                          Bài làm & tệp đính kèm được lưu trực tiếp về máy giáo viên.
                         </span>
                       </div>
                     </div>

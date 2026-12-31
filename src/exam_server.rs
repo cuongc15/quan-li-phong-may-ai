@@ -28,7 +28,19 @@ pub struct LanExamSummary {
     pub grade: String,
     pub duration_min: u32,
     pub question_count: usize,
+    pub mc_count: usize,
+    pub essay_count: usize,
     pub submission_count: usize,
+}
+
+#[derive(Clone, Debug)]
+pub struct LanQuestionPreview {
+    pub order: usize,
+    pub is_essay: bool,
+    pub text: String,
+    pub options: Vec<(String, String)>,
+    pub correct_id: String,
+    pub sample_answer: String,
 }
 
 #[derive(Clone, Debug)]
@@ -43,6 +55,7 @@ pub struct LanSubmissionSummary {
     pub essay_score: f64,
     pub violations: u32,
     pub submitted_at: String,
+    pub attached_files: Vec<String>,
 }
 
 struct LanExamStore {
@@ -128,6 +141,7 @@ impl ExamServerHandle {
                     .iter()
                     .filter(|s| s.get("examId").and_then(|v| v.as_str()) == Some(id.as_str()))
                     .count();
+                let (mc_cnt, es_cnt) = count_exam_questions(e);
                 LanExamSummary {
                     id,
                     title: e
@@ -143,11 +157,9 @@ impl ExamServerHandle {
                     subject: e.get("subject").and_then(|v| v.as_str()).unwrap_or("Tin học").to_string(),
                     grade: e.get("grade").and_then(|v| v.as_str()).unwrap_or("").to_string(),
                     duration_min: e.get("durationMinutes").and_then(|v| v.as_u64()).unwrap_or(15) as u32,
-                    question_count: e
-                        .get("questions")
-                        .and_then(|v| v.as_array())
-                        .map(|a| a.len())
-                        .unwrap_or(0),
+                    question_count: mc_cnt + es_cnt,
+                    mc_count: mc_cnt,
+                    essay_count: es_cnt,
                     submission_count: sub_cnt,
                 }
             })
@@ -163,22 +175,41 @@ impl ExamServerHandle {
                     .map(|eid| s.get("examId").and_then(|v| v.as_str()) == Some(eid))
                     .unwrap_or(true)
             })
-            .map(|s| LanSubmissionSummary {
-                id: s.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                exam_id: s.get("examId").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                student_name: s.get("studentName").and_then(|v| v.as_str()).unwrap_or("Học sinh").to_string(),
-                student_class: s.get("studentClass").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                computer_number: s
-                    .get("computerNumber")
-                    .and_then(|v| v.as_str())
-                    .or_else(|| s.get("studentId").and_then(|v| v.as_str()))
-                    .unwrap_or("")
-                    .to_string(),
-                score: s.get("score").and_then(|v| v.as_f64()).unwrap_or(0.0),
-                mc_score: s.get("multipleChoiceScore").and_then(|v| v.as_f64()).unwrap_or(0.0),
-                essay_score: s.get("essayScore").and_then(|v| v.as_f64()).unwrap_or(0.0),
-                violations: s.get("violationsCount").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
-                submitted_at: s.get("submittedAt").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            .map(|s| {
+                let mut attached_files: Vec<String> = Vec::new();
+                if let Some(ans_obj) = s.get("answers").and_then(|v| v.as_object()) {
+                    for val in ans_obj.values() {
+                        if let Some(txt) = val.as_str() {
+                            for line in txt.lines() {
+                                if let Some(start) = line.find("[TỆP ĐÍNH KÈM:") {
+                                    let rest = &line[start + "[TỆP ĐÍNH KÈM:".len()..];
+                                    let fname = rest.split(']').next().unwrap_or("").trim();
+                                    if !fname.is_empty() && !attached_files.iter().any(|x| x == fname) {
+                                        attached_files.push(fname.to_string());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                LanSubmissionSummary {
+                    id: s.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                    exam_id: s.get("examId").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                    student_name: s.get("studentName").and_then(|v| v.as_str()).unwrap_or("Học sinh").to_string(),
+                    student_class: s.get("studentClass").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                    computer_number: s
+                        .get("computerNumber")
+                        .and_then(|v| v.as_str())
+                        .or_else(|| s.get("studentId").and_then(|v| v.as_str()))
+                        .unwrap_or("")
+                        .to_string(),
+                    score: s.get("score").and_then(|v| v.as_f64()).unwrap_or(0.0),
+                    mc_score: s.get("multipleChoiceScore").and_then(|v| v.as_f64()).unwrap_or(0.0),
+                    essay_score: s.get("essayScore").and_then(|v| v.as_f64()).unwrap_or(0.0),
+                    violations: s.get("violationsCount").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
+                    submitted_at: s.get("submittedAt").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                    attached_files,
+                }
             })
             .collect()
     }
@@ -252,6 +283,112 @@ impl ExamServerHandle {
         st.exams.insert(0, exam_val);
         st.save_exams();
         code
+    }
+
+    pub fn exam_questions_preview(&self, exam_id: &str) -> Vec<LanQuestionPreview> {
+        let st = self.store.read().unwrap_or_else(|e| e.into_inner());
+        let Some(ex) = st
+            .exams
+            .iter()
+            .find(|e| e.get("id").and_then(|v| v.as_str()) == Some(exam_id))
+        else {
+            return Vec::new();
+        };
+        let Some(arr) = ex.get("questions").and_then(|v| v.as_array()) else {
+            return Vec::new();
+        };
+        arr.iter()
+            .enumerate()
+            .map(|(i, q)| {
+                let is_essay = q.get("type").and_then(|v| v.as_str()) == Some("essay");
+                let text = q.get("text").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let options = q
+                    .get("options")
+                    .and_then(|v| v.as_array())
+                    .map(|opts| {
+                        opts.iter()
+                            .map(|o| {
+                                (
+                                    o.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                                    o.get("text").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                                )
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let correct_id = q
+                    .get("correctOptionId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let sample_answer = q
+                    .get("sampleAnswer")
+                    .or_else(|| q.get("explanation"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                LanQuestionPreview {
+                    order: q.get("order").and_then(|v| v.as_u64()).unwrap_or((i + 1) as u64) as usize,
+                    is_essay,
+                    text,
+                    options,
+                    correct_id,
+                    sample_answer,
+                }
+            })
+            .collect()
+    }
+
+    pub fn exam_to_quiz_set(&self, exam_id: &str) -> Option<QuizSet> {
+        let st = self.store.read().unwrap_or_else(|e| e.into_inner());
+        let ex = st
+            .exams
+            .iter()
+            .find(|e| e.get("id").and_then(|v| v.as_str()) == Some(exam_id))?;
+        let arr = ex.get("questions").and_then(|v| v.as_array())?;
+        let mut questions = Vec::new();
+        for q in arr {
+            if q.get("type").and_then(|v| v.as_str()) == Some("essay") {
+                continue;
+            }
+            let text = q.get("text").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+            if text.is_empty() {
+                continue;
+            }
+            let mut opts = [String::new(), String::new(), String::new(), String::new()];
+            if let Some(oa) = q.get("options").and_then(|v| v.as_array()) {
+                for (k, o) in oa.iter().take(4).enumerate() {
+                    opts[k] = o.get("text").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                }
+            }
+            let corr = match q.get("correctOptionId").and_then(|v| v.as_str()).unwrap_or("A") {
+                "B" => 1,
+                "C" => 2,
+                "D" => 3,
+                _ => 0,
+            };
+            questions.push(crate::model::QuizQuestion {
+                text,
+                options: opts,
+                correct: corr,
+            });
+        }
+        if questions.is_empty() {
+            return None;
+        }
+        let title = ex
+            .get("title")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Đề trắc nghiệm")
+            .to_string();
+        Some(QuizSet {
+            id: format!("lan_{exam_id}"),
+            subject: ex.get("subject").and_then(|v| v.as_str()).unwrap_or("Tin học").to_string(),
+            grade: ex.get("grade").and_then(|v| v.as_str()).unwrap_or("Lớp 6").to_string(),
+            lesson: title.clone(),
+            title,
+            questions,
+        })
     }
 
     pub fn delete_exam(&self, exam_id: &str) {
@@ -359,16 +496,18 @@ impl ExamServerHandle {
         }
 
         // 2. Phân tích văn bản đề thi Việt Nam (từ Word .docx / .doc / .txt)
+        let meta = extract_exam_metadata(clean);
         let parsed = parse_vietnamese_exam_text(clean);
         if parsed.is_empty() {
             return Err(
-                "Không tìm thấy câu hỏi nào trong tệp. Hãy đảm bảo đề có đánh số 'Câu 1:', 'Câu 2:'... kèm phương án A. B. C. D. (hoặc dùng nút 'Trình soạn đề Web' để nạp PDF/Ảnh)."
+                "Không tìm thấy câu hỏi nào trong tệp. Hãy đảm bảo đề có đánh số 'Câu 1.', 'Câu 2:'... kèm phương án A. B. C. D. (hoặc dùng nút 'Trình soạn đề Web' để nạp PDF/Ảnh)."
                     .into(),
             );
         }
 
         let mc_count = parsed.iter().filter(|q| !q.is_essay).count();
         let essay_count = parsed.iter().filter(|q| q.is_essay).count();
+        let matched_ans_count = parsed.iter().filter(|q| !q.is_essay && q.has_explicit_answer).count();
         let (mc_total_pts, essay_total_pts) = match (mc_count > 0, essay_count > 0) {
             (true, true) => (7.0, 3.0),
             (true, false) => (10.0, 0.0),
@@ -424,22 +563,28 @@ impl ExamServerHandle {
 
         let exam_id = format!("exam_file_{ts}");
         let code = format!("PM{:04}", (ts % 9000) + 1000);
-        let grade_str = if default_grade.trim().is_empty() {
-            "Lớp 6"
-        } else {
-            default_grade.trim()
-        };
+        let final_title = meta.title.unwrap_or(file_title);
+        let subject_str = meta.subject.unwrap_or_else(|| "Tin học".to_string());
+        let grade_str = meta.grade.unwrap_or_else(|| {
+            if default_grade.trim().is_empty() {
+                "Lớp 6".to_string()
+            } else {
+                default_grade.trim().to_string()
+            }
+        });
 
         let exam_val = json!({
             "id": exam_id,
-            "title": file_title,
+            "title": final_title,
             "description": format!(
-                "Nạp trực tiếp từ tệp {} ({} câu trắc nghiệm{}).",
+                "Nạp trực tiếp từ tệp {} ({} câu trắc nghiệm · nhận diện {}/{} đáp án{}).",
                 path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(),
+                mc_count,
+                matched_ans_count,
                 mc_count,
                 if essay_count > 0 { format!(", {} câu tự luận", essay_count) } else { String::new() }
             ),
-            "subject": "Tin học",
+            "subject": subject_str,
             "grade": grade_str,
             "durationMinutes": duration_min.max(5),
             "totalPoints": 10,
@@ -468,7 +613,7 @@ impl ExamServerHandle {
         let mut st = self.store.write().unwrap_or_else(|e| e.into_inner());
         st.exams.insert(0, exam_val);
         st.save_exams();
-        Ok((exam_id, code, file_title, mc_count, essay_count))
+        Ok((exam_id, code, final_title, mc_count, essay_count))
     }
 
     /// Tạo đường dẫn ngắn gọn `/go/<token>` (không chứa `&` hay `%`) để gửi an toàn qua mọi phiên bản MayTram.exe,
@@ -862,6 +1007,102 @@ fn handle_http_client(mut stream: TcpStream, port: u16, store: Arc<RwLock<LanExa
         return;
     }
 
+    if path == "/api/lan/upload" && method == "POST" {
+        if let Ok(req) = serde_json::from_slice::<Value>(&body) {
+            let raw_name = req.get("filename").and_then(|v| v.as_str()).unwrap_or("bai_lam.dat");
+            let b64 = req.get("dataBase64").and_then(|v| v.as_str()).unwrap_or("");
+            let stu = req.get("studentName").and_then(|v| v.as_str()).unwrap_or("HocSinh");
+            let cls = req.get("studentClass").and_then(|v| v.as_str()).unwrap_or("");
+            let comp = req.get("computerNumber").and_then(|v| v.as_str()).unwrap_or("");
+            match decode_base64_bytes(b64) {
+                Ok(bytes) if !bytes.is_empty() => {
+                    let dir = essay_uploads_dir();
+                    let _ = std::fs::create_dir_all(&dir);
+                    let clean_seg = |s: &str| -> String {
+                        s.trim()
+                            .chars()
+                            .map(|c| if r#"\/:*?"<>|"#.contains(c) { '_' } else { c })
+                            .collect::<String>()
+                            .trim_matches('.')
+                            .to_string()
+                    };
+                    let base_fn = std::path::Path::new(raw_name)
+                        .file_name()
+                        .map(|n| clean_seg(&n.to_string_lossy()))
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| "bai_lam.dat".into());
+                    let mut prefix_parts: Vec<String> = Vec::new();
+                    let c_cls = clean_seg(cls);
+                    let c_comp = clean_seg(comp);
+                    let c_stu = clean_seg(stu);
+                    if !c_cls.is_empty() {
+                        prefix_parts.push(c_cls);
+                    }
+                    if !c_comp.is_empty() {
+                        prefix_parts.push(c_comp);
+                    }
+                    if !c_stu.is_empty() {
+                        prefix_parts.push(c_stu);
+                    }
+                    let saved_name = if prefix_parts.is_empty() {
+                        base_fn
+                    } else {
+                        format!("{}_{}", prefix_parts.join("_"), base_fn)
+                    };
+                    let out_path = dir.join(&saved_name);
+                    if std::fs::write(&out_path, &bytes).is_ok() {
+                        let size_kb = ((bytes.len() + 1023) / 1024).max(1);
+                        let dl_url = format!("/api/lan/files/{}", percent_encode(&saved_name));
+                        send_json(
+                            &mut stream,
+                            "200 OK",
+                            &json!({
+                                "ok": true,
+                                "savedName": saved_name,
+                                "sizeKb": size_kb,
+                                "downloadUrl": dl_url,
+                                "savedPath": out_path.display().to_string()
+                            }),
+                        );
+                    } else {
+                        send_json(&mut stream, "500 Internal Server Error", &json!({ "error": "Không lưu được tệp bài nộp lên máy giáo viên." }));
+                    }
+                }
+                _ => {
+                    send_json(&mut stream, "400 Bad Request", &json!({ "error": "Dữ liệu tệp đính kèm rỗng hoặc không hợp lệ." }));
+                }
+            }
+        } else {
+            send_json(&mut stream, "400 Bad Request", &json!({ "error": "JSON tải tệp không hợp lệ." }));
+        }
+        return;
+    }
+
+    if let Some(raw_fn) = path.strip_prefix("/api/lan/files/") {
+        if method == "GET" {
+            let decoded = percent_decode(raw_fn);
+            let safe_name = std::path::Path::new(&decoded)
+                .file_name()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let file_path = essay_uploads_dir().join(&safe_name);
+            if !safe_name.is_empty() && file_path.exists() {
+                if let Ok(bytes) = std::fs::read(&file_path) {
+                    send_response(
+                        &mut stream,
+                        "200 OK",
+                        "application/octet-stream",
+                        &bytes,
+                        "no-store",
+                    );
+                    return;
+                }
+            }
+            send_json(&mut stream, "404 Not Found", &json!({ "error": "Không tìm thấy tệp bài nộp." }));
+            return;
+        }
+    }
+
     // 3. AI endpoints fallback in offline LAN mode (frontend gracefully falls back to local heuristic grading)
     if path.starts_with("/api/") {
         send_json(
@@ -880,6 +1121,39 @@ fn handle_http_client(mut stream: TcpStream, port: u16, store: Arc<RwLock<LanExa
         EXAM_INDEX_HTML,
         "no-cache",
     );
+}
+
+/// Thư mục lưu tệp bài thực hành / tự luận (Word, Excel, PowerPoint, tệp khác...) nộp qua Phòng thi LAN trong ngày.
+pub fn essay_uploads_dir() -> PathBuf {
+    let dir = crate::lan::submissions_root()
+        .join(crate::lan::date_folder_str())
+        .join("TuLuan_LAN");
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+fn decode_base64_bytes(input: &str) -> Result<Vec<u8>, ()> {
+    let mut out = Vec::with_capacity(input.len() * 3 / 4);
+    let mut buf: u32 = 0;
+    let mut bits: u8 = 0;
+    for b in input.bytes() {
+        let val = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            b'=' | b' ' | b'\r' | b'\n' | b'\t' => continue,
+            _ => return Err(()),
+        };
+        buf = (buf << 6) | (val as u32);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xFF) as u8);
+        }
+    }
+    Ok(out)
 }
 
 #[derive(Clone, Debug)]
@@ -1345,37 +1619,191 @@ fn letter_to_idx(c: char) -> Option<usize> {
     }
 }
 
+#[derive(Default, Debug)]
+struct ExamHeaderMeta {
+    title: Option<String>,
+    subject: Option<String>,
+    grade: Option<String>,
+}
+
+fn extract_exam_metadata(raw: &str) -> ExamHeaderMeta {
+    let mut meta = ExamHeaderMeta::default();
+    let subjects = [
+        "Tin học", "Toán học", "Toán", "Vật lí", "Vật lý", "Hóa học", "Hoá học",
+        "Sinh học", "Ngữ văn", "Tiếng Anh", "Lịch sử", "Địa lí", "Địa lý",
+        "Khoa học tự nhiên", "KHTN", "GDCD", "Công nghệ",
+    ];
+    for line in raw.lines().take(12) {
+        for seg in line.split('|') {
+            let s = seg.trim();
+            if s.is_empty() {
+                continue;
+            }
+            let up = s.to_uppercase();
+            if meta.title.is_none()
+                && (up.contains("ĐỀ CƯƠNG")
+                    || up.contains("ĐỀ KIỂM TRA")
+                    || up.contains("ĐỀ THI")
+                    || up.contains("BÀI KIỂM TRA"))
+            {
+                meta.title = Some(s.split_whitespace().collect::<Vec<_>>().join(" "));
+            }
+            if meta.subject.is_none() {
+                let low = s.to_lowercase();
+                for &subj in &subjects {
+                    if low.contains(&subj.to_lowercase()) {
+                        meta.subject = Some(subj.to_string());
+                        break;
+                    }
+                }
+            }
+            if meta.grade.is_none() {
+                let low = s.to_lowercase();
+                for kw in ["lớp ", "lop ", "khối ", "khoi "] {
+                    if let Some(pos) = low.find(kw) {
+                        let after = &s[pos + kw.len()..];
+                        let digits: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
+                        if !digits.is_empty() {
+                            meta.grade = Some(format!("Lớp {digits}"));
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    meta
+}
+
+fn is_answer_section_header(line: &str) -> bool {
+    let mut up = line.trim().to_uppercase();
+    if up.is_empty() {
+        return false;
+    }
+    // Bỏ tiền tố mục lớn: "C.", "B.", "III.", "II.", "PHẦN C.", "PHẦN III:"...
+    for pref in [
+        "PHẦN III", "PHẦN II", "PHẦN IV", "PHẦN C", "PHẦN B", "PHẦN D",
+        "PHAN III", "PHAN II", "PHAN C", "III.", "II.", "IV.", "I.",
+        "A.", "B.", "C.", "D.", "1.", "2.", "3.", "4.",
+    ] {
+        if let Some(rest) = up.strip_prefix(pref) {
+            let trimmed = rest.trim_start_matches([':', '.', ')', '-', ' ']).trim();
+            if !trimmed.is_empty() {
+                up = trimmed.to_string();
+                break;
+            }
+        }
+    }
+    // Tránh nhầm dòng "Đáp án: A" (đáp án lẻ của 1 câu hỏi)
+    if up.starts_with("ĐÁP ÁN:") || up.starts_with("DAP AN:") {
+        let rhs = up.split(':').nth(1).unwrap_or("").trim();
+        if rhs.len() <= 2 {
+            return false;
+        }
+    }
+    up == "ĐÁP ÁN"
+        || up == "DAP AN"
+        || up.starts_with("BẢNG ĐÁP ÁN")
+        || up.starts_with("BANG DAP AN")
+        || up.starts_with("ĐÁP ÁN TRẮC NGHIỆM")
+        || up.starts_with("ĐÁP ÁN VÀ HƯỚNG DẪN")
+        || up.starts_with("ĐÁP ÁN - HƯỚNG DẪN")
+        || up.starts_with("ĐÁP ÁN, HƯỚNG DẪN")
+        || up.starts_with("HƯỚNG DẪN CHẤM")
+        || up.starts_with("HƯỚNG DẪN TRẢ LỜI")
+}
+
+fn is_essay_section_header(line: &str) -> bool {
+    let up = line.trim().to_uppercase();
+    up.contains("TỰ LUẬN")
+        && (up.starts_with("PHẦN")
+            || up.starts_with("PHAN")
+            || up.starts_with("II")
+            || up.starts_with("B.")
+            || up.starts_with("2.")
+            || up.starts_with("TỰ LUẬN"))
+}
+
+fn extract_answer_sections(lines: &[&str]) -> (std::collections::HashMap<usize, usize>, std::collections::HashMap<usize, String>) {
+    let mut mc_lines: Vec<&str> = Vec::new();
+    let mut essay_lines: Vec<&str> = Vec::new();
+    let mut in_essay = false;
+    for &l in lines {
+        if is_essay_section_header(l) {
+            in_essay = true;
+            continue;
+        }
+        if in_essay {
+            essay_lines.push(l);
+        } else {
+            mc_lines.push(l);
+        }
+    }
+
+    let mc_map = extract_answer_key_map(&mc_lines);
+    let mut essay_map: std::collections::HashMap<usize, String> = std::collections::HashMap::new();
+    let mut cur_e_num: Option<usize> = None;
+    let mut cur_e_text = String::new();
+    let mut seq = 0usize;
+    for &raw_l in &essay_lines {
+        let l = raw_l.trim();
+        if l.is_empty() {
+            continue;
+        }
+        if let Some((qnum, body)) = match_question_header(l) {
+            if let Some(n) = cur_e_num.take() {
+                if !cur_e_text.trim().is_empty() {
+                    essay_map.insert(n, cur_e_text.trim().to_string());
+                }
+            }
+            seq += 1;
+            cur_e_num = Some(qnum.unwrap_or(seq));
+            cur_e_text = body;
+        } else if cur_e_num.is_some() {
+            if !cur_e_text.is_empty() {
+                cur_e_text.push('\n');
+            }
+            cur_e_text.push_str(l);
+        }
+    }
+    if let Some(n) = cur_e_num {
+        if !cur_e_text.trim().is_empty() {
+            essay_map.insert(n, cur_e_text.trim().to_string());
+        }
+    }
+    (mc_map, essay_map)
+}
+
 /// Bộ phân tích thông minh đề thi tiếng Việt từ Word `.docx` / `.txt`:
 /// hỗ trợ cả phương án từng dòng, phương án chung 1 dòng, đánh dấu đáp án `*A.` / gạch chân / chữ đỏ,
-/// dòng `Đáp án: B`, bảng `ĐÁP ÁN` cuối đề, và phần `TỰ LUẬN`.
+/// dòng `Đáp án: B`, bảng `C. ĐÁP ÁN VÀ HƯỚNG DẪN TRẢ LỜI` cuối đề (dạng `1.C | 2.A` hoặc `Câu | 1..18 / Đ.A | C..B`),
+/// và phần `II. TỰ LUẬN` kèm hướng dẫn trả lời.
 pub fn parse_vietnamese_exam_text(raw: &str) -> Vec<ParsedExamQuestion> {
     let all_lines: Vec<&str> = raw.lines().collect();
 
-    // Tách phần Bảng Đáp án cuối đề (nếu có tiêu đề "ĐÁP ÁN" / "BẢNG ĐÁP ÁN" đứng độc lập)
+    // Tách phần Đáp án cuối đề (hỗ trợ cả "C. ĐÁP ÁN VÀ HƯỚNG DẪN TRẢ LỜI", "ĐÁP ÁN", "BẢNG ĐÁP ÁN"...)
     let mut answer_section_idx: Option<usize> = None;
     for (idx, &line) in all_lines.iter().enumerate() {
-        let up = line.trim().to_uppercase();
-        if idx > 3
-            && (up == "ĐÁP ÁN"
-                || up == "DAP AN"
-                || up.starts_with("BẢNG ĐÁP ÁN")
-                || up.starts_with("BANG DAP AN")
-                || up.starts_with("ĐÁP ÁN TRẮC NGHIỆM")
-                || up.starts_with("ĐÁP ÁN VÀ HƯỚNG DẪN"))
-        {
+        if idx > 3 && is_answer_section_header(line) {
             answer_section_idx = Some(idx);
             break;
         }
     }
 
-    let (body_lines, key_map) = if let Some(split_i) = answer_section_idx {
-        (&all_lines[..split_i], extract_answer_key_map(&all_lines[split_i + 1..]))
+    let (body_lines, key_map, essay_ans_map) = if let Some(split_i) = answer_section_idx {
+        let (km, em) = extract_answer_sections(&all_lines[split_i + 1..]);
+        (&all_lines[..split_i], km, em)
     } else {
-        (&all_lines[..], std::collections::HashMap::new())
+        (
+            &all_lines[..],
+            std::collections::HashMap::new(),
+            std::collections::HashMap::new(),
+        )
     };
 
     let mut out: Vec<ParsedExamQuestion> = Vec::new();
     let mut in_essay_section = false;
+    let mut essay_seq = 0usize;
     let mut cur_q = String::new();
     let mut cur_num: Option<usize> = None;
     let mut opts = [String::new(), String::new(), String::new(), String::new()];
@@ -1392,6 +1820,7 @@ pub fn parse_vietnamese_exam_text(raw: &str) -> Vec<ParsedExamQuestion> {
                  ex: &mut String,
                  opt_i: &mut Option<usize>,
                  essay_mode: bool,
+                 e_seq: &mut usize,
                  out_vec: &mut Vec<ParsedExamQuestion>| {
         let qt = q.trim().to_string();
         if !qt.is_empty() {
@@ -1421,13 +1850,27 @@ pub fn parse_vietnamese_exam_text(raw: &str) -> Vec<ParsedExamQuestion> {
                     explanation: ex.trim().to_string(),
                 });
             } else if essay_mode {
+                *e_seq += 1;
+                let mut final_ex = ex.trim().to_string();
+                if final_ex.is_empty() {
+                    if let Some(num) = *qnum {
+                        if let Some(ans) = essay_ans_map.get(&num) {
+                            final_ex = ans.clone();
+                        }
+                    }
+                    if final_ex.is_empty() {
+                        if let Some(ans) = essay_ans_map.get(e_seq) {
+                            final_ex = ans.clone();
+                        }
+                    }
+                }
                 out_vec.push(ParsedExamQuestion {
                     is_essay: true,
                     text: qt,
                     options: [String::new(), String::new(), String::new(), String::new()],
                     correct: 0,
-                    has_explicit_answer: true,
-                    explanation: ex.trim().to_string(),
+                    has_explicit_answer: !final_ex.is_empty(),
+                    explanation: final_ex,
                 });
             }
         }
@@ -1442,11 +1885,11 @@ pub fn parse_vietnamese_exam_text(raw: &str) -> Vec<ParsedExamQuestion> {
 
     for &raw_line in body_lines {
         let l = raw_line.trim();
-        if l.is_empty() || l.starts_with("---") || l.starts_with("===") {
+        if l.is_empty() || l.starts_with("---") || l.starts_with("===") || l.to_uppercase().contains("---HẾT---") {
             continue;
         }
         let up = l.to_uppercase();
-        if up.contains("TỰ LUẬN") && (up.starts_with("PHẦN") || up.starts_with("II") || up.starts_with("B.") || up.starts_with("TỰ LUẬN")) {
+        if is_essay_section_header(l) {
             flush(
                 &mut cur_q,
                 &mut cur_num,
@@ -1456,6 +1899,7 @@ pub fn parse_vietnamese_exam_text(raw: &str) -> Vec<ParsedExamQuestion> {
                 &mut expl,
                 &mut cur_opt_idx,
                 in_essay_section,
+                &mut essay_seq,
                 &mut out,
             );
             in_essay_section = true;
@@ -1497,6 +1941,7 @@ pub fn parse_vietnamese_exam_text(raw: &str) -> Vec<ParsedExamQuestion> {
                 &mut expl,
                 &mut cur_opt_idx,
                 in_essay_section,
+                &mut essay_seq,
                 &mut out,
             );
             cur_num = qnum;
@@ -1539,6 +1984,7 @@ pub fn parse_vietnamese_exam_text(raw: &str) -> Vec<ParsedExamQuestion> {
         &mut expl,
         &mut cur_opt_idx,
         in_essay_section,
+        &mut essay_seq,
         &mut out,
     );
     out
@@ -1582,5 +2028,91 @@ B | C | A
         assert_eq!(qs[2].correct, 0);
         assert!(qs[3].is_essay);
         assert!(qs[3].text.contains("an toàn"));
+    }
+
+    #[test]
+    fn parses_school_docx_formats_with_c_dap_an_and_essay_guide() {
+        let sample = "\
+UBND XÃ SƠN TỊNH TRƯỜNG THCS NGUYỄN ĐÔN | ĐỀ CƯƠNG CUỐI HỌC KỲ I NĂM HỌC 2026 – 2027 Môn Tin học - Lớp 9
+I. TRẮC NGHIỆM
+Câu 1. Chất lượng thông tin gồm mấy tiêu chí?
+A. 2.   B. 3.   C. 4.   D. 5.
+Câu 2. Bốn tiêu chí đánh giá chất lượng thông tin gồm:
+A. Tính mới, tính chính xác, tính đầy đủ, tính sử dụng được.
+B. Sai.
+C. Sai 2.
+D. Sai 3.
+II. TỰ LUẬN
+Câu 1. Trình bày vai trò của xác thực dữ liệu trong Excel.
+-----------HẾT-----------
+C. ĐÁP ÁN VÀ HƯỚNG DẪN TRẢ LỜI
+I. TRẮC NGHIỆM
+1.C | 2.A
+II. TỰ LUẬN
+Câu 1. Hạn chế sai sót khi nhập dữ liệu vào bảng tính.
+";
+        let meta = extract_exam_metadata(sample);
+        assert_eq!(meta.subject.as_deref(), Some("Tin học"));
+        assert_eq!(meta.grade.as_deref(), Some("Lớp 9"));
+        let qs = parse_vietnamese_exam_text(sample);
+        assert_eq!(qs.len(), 3);
+        assert_eq!(qs[0].correct, 2);
+        assert_eq!(qs[1].correct, 0);
+        assert!(qs[2].is_essay);
+        assert!(qs[2].explanation.contains("Hạn chế sai sót"));
+    }
+
+    #[test]
+    fn parses_real_uploaded_docx_answer_table_variants() {
+        let table_v2 = "\
+I. TRẮC NGHIỆM
+Câu 1. Hỏi 1?
+A. 1   B. 2   C. 3   D. 4
+Câu 2. Hỏi 2?
+A. 1   B. 2   C. 3   D. 4
+Câu 3. Hỏi 3?
+A. 1   B. 2   C. 3   D. 4
+-----------HẾT-----------
+C. ĐÁP ÁN VÀ HƯỚNG DẪN TRẢ LỜI
+I. TRẮC NGHIỆM
+Câu | 1 | 2 | 3
+Đ.A | C | A | B
+";
+        let qs = parse_vietnamese_exam_text(table_v2);
+        assert_eq!(qs.len(), 3);
+        assert_eq!(qs[0].correct, 2);
+        assert_eq!(qs[1].correct, 0);
+        assert_eq!(qs[2].correct, 1);
+    }
+
+    #[test]
+    fn verifies_real_docx_from_env_if_provided() {
+        let Ok(paths) = std::env::var("QLPM_TEST_DOCX_PATHS") else {
+            return;
+        };
+        let expected_ans = "CABCBC CBAA CB CBDC ABAA BDAC BABBAA DBCA BC".replace(' ', "");
+        let letters = ['A', 'B', 'C', 'D'];
+        for raw_p in paths.split(';') {
+            let p = std::path::Path::new(raw_p.trim());
+            if !p.exists() {
+                continue;
+            }
+            let text = extract_text_from_exam_file(p).expect("extract docx");
+            let meta = extract_exam_metadata(&text);
+            let qs = parse_vietnamese_exam_text(&text);
+            let got_ans: String = qs.iter().map(|q| letters[q.correct]).collect();
+            println!(
+                "Verified {}: title={:?}, subj={:?}, grade={:?}, count={}, explicit_ans={}, answers={}",
+                p.display(),
+                meta.title,
+                meta.subject,
+                meta.grade,
+                qs.len(),
+                qs.iter().filter(|q| q.has_explicit_answer).count(),
+                got_ans
+            );
+            assert_eq!(qs.len(), 36, "Expected 36 questions in {}", p.display());
+            assert_eq!(got_ans, expected_ans, "Answers mismatch in {}", p.display());
+        }
     }
 }

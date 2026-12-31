@@ -5,10 +5,18 @@ pub mod capture;
 pub mod license;
 pub mod proto;
 
-pub const VERSION: &str = "16.8.5";
+pub const VERSION: &str = "16.8.7";
 pub const BUILD_DATE: &str = "31/12/2026";
 /// Nhật ký phiên bản hiển thị tại mục Giới thiệu / Thông tin phiên bản (không gắn vào tên phần mềm).
 pub const RELEASE_CHANGELOG: &[(&str, &str)] = &[
+    (
+        "16.8.7",
+        "Bổ sung nút '🗑 Xóa' chủ đề/bộ câu hỏi trong Trắc nghiệm nhanh (cả danh sách bên trái lẫn khung biên tập) và sửa lỗi chồng chữ 'Đúng' ở cột đáp án; nâng cấp phần Tự luận trong Phòng thi AI nội bộ LAN cho phép học sinh đính kèm trực tiếp tệp bài thực hành (Excel .xlsx, Word .docx, PowerPoint .pptx, PDF, Python, Scratch, ảnh, ZIP...) gửi thẳng về thư mục TuLuan_LAN trên máy giáo viên.",
+    ),
+    (
+        "16.8.6",
+        "Nâng cấp bộ nhận diện đề thi Word (.docx) chuẩn đề cương trường học Việt Nam: tự nhận diện mục 'C. ĐÁP ÁN VÀ HƯỚNG DẪN TRẢ LỜI' kèm cả 2 kiểu bảng đáp án ('1.C | 2.A ...' và 'Câu | 1..18 / Đ.A | C..B'), tự tách phần II. Tự luận kèm hướng dẫn trả lời, tự trích tiêu đề/Môn/Lớp từ khung đầu đề, bổ sung tab '👁 Xem trước đề & Đáp án' ngay trong phần mềm và tự lưu kèm phần Trắc nghiệm vào Ngân hàng câu hỏi.",
+    ),
     (
         "16.8.5",
         "Nâng cấp toàn diện Sơ đồ chỗ ngồi, nhập Excel kèm mã máy và tự động ghi điểm Thường xuyên (TX): xếp lại dãy bàn luôn giữ nguyên vị trí theo số máy (hiển thị ô trống dự phòng cho máy ngoại tuyến như may06); bổ sung nút '📂 Nạp Excel kèm mã máy' xếp thẳng học sinh vào đúng máy & thêm cột Mã máy trong Sổ điểm; danh sách bên phải hiển thị nhãn tên máy bên cạnh học sinh đã xếp + nút 'Ẩn HS đã xếp chỗ' (cả trong hộp thoại chọn ghế); tự động chấm và điền điểm bài kiểm tra Phòng thi LAN vào cột Thường xuyên (TX 1/2/3/4 hoặc tự chọn TX trống) ngay khi học sinh nộp bài.",

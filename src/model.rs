@@ -961,6 +961,8 @@ pub struct AppState {
     pub lan_exam_import_dur: u32,
     pub lan_exam_auto_tx: bool,
     pub lan_exam_tx_col: usize, // 0 = Tự động cột TX trống, 1 = TX 1, 2 = TX 2, 3 = TX 3...
+    pub lan_exam_right_tab: usize, // 0 = Bài nộp trực tiếp, 1 = Xem trước đề & Đáp án
+    pub lan_exam_also_quiz_bank: bool,
     pub synced_lan_sub_ids: HashSet<String>,
     pub last_exam_store_ver: u64,
     pub hide_seated_in_sidebar: bool,
@@ -1295,6 +1297,8 @@ impl AppState {
             lan_exam_import_dur: 15,
             lan_exam_auto_tx: true,
             lan_exam_tx_col: 0,
+            lan_exam_right_tab: 0,
+            lan_exam_also_quiz_bank: true,
             synced_lan_sub_ids: HashSet::new(),
             last_exam_store_ver: 0,
             hide_seated_in_sidebar: false,

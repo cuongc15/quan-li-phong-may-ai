@@ -235,14 +235,26 @@ fn draw_lan_exam_portal(ui: &mut Ui, state: &mut AppState) {
                         state.lan_exam_import_dur,
                     ) {
                         Ok((eid, code, title, mc, es)) => {
-                            state.lan_exam_selected_id = eid;
+                            state.lan_exam_selected_id = eid.clone();
+                            state.lan_exam_right_tab = 1; // Mở ngay Xem trước đề & Đáp án để giáo viên kiểm tra trước khi phát
+                            let mut also_note = String::new();
+                            if state.lan_exam_also_quiz_bank && mc > 0 {
+                                if let Some(qz) = state.exam_web.exam_to_quiz_set(&eid) {
+                                    if !state.quizzes.iter().any(|x| x.title.eq_ignore_ascii_case(&qz.title)) {
+                                        state.quizzes.push(qz);
+                                        state.selected_quiz_idx = state.quizzes.len() - 1;
+                                        state.mark_dirty();
+                                        also_note = " (+ đã lưu vào Ngân hàng trắc nghiệm)".into();
+                                    }
+                                }
+                            }
                             let detail = if es > 0 {
-                                format!("{mc} câu trắc nghiệm + {es} câu tự luận")
+                                format!("{mc} TN + {es} TL")
                             } else {
                                 format!("{mc} câu trắc nghiệm")
                             };
                             state.toast(
-                                format!("✔ Đã nạp đề '{title}' ({detail}, Mã phòng: {code}) vào Phòng thi LAN!"),
+                                format!("✔ Đã nạp đề '{title}' ({detail}, Mã phòng: {code}){also_note}!"),
                                 false,
                             );
                         }
@@ -455,12 +467,17 @@ fn draw_lan_exam_portal(ui: &mut Ui, state: &mut AppState) {
                                 ui.label(RichText::new(&ex.title).strong().size(13.5).color(INK));
                                 ui.label(
                                     RichText::new(format!(
-                                        "{} · {} · Mã: {} · {} phút · {} câu · Đã nộp: {} bài",
+                                        "{} · {} · Mã: {} · {} phút · {} TN{} · Đã nộp: {} bài",
                                         ex.subject,
                                         ex.grade,
                                         ex.access_code,
                                         ex.duration_min,
-                                        ex.question_count,
+                                        ex.mc_count,
+                                        if ex.essay_count > 0 {
+                                            format!(" + {} TL", ex.essay_count)
+                                        } else {
+                                            String::new()
+                                        },
                                         ex.submission_count
                                     ))
                                     .size(11.5)
@@ -481,10 +498,16 @@ fn draw_lan_exam_portal(ui: &mut Ui, state: &mut AppState) {
                                         .clicked()
                                     {
                                         state.lan_exam_selected_id = ex.id.clone();
+                                        state.lan_exam_right_tab = 0;
                                         push_exam = Some((ex.title.clone(), ex.access_code.clone()));
                                     }
-                                    if ui.small_button("👁 Xem bài nộp").clicked() {
+                                    if ui.small_button("👁 Xem đề").clicked() {
                                         state.lan_exam_selected_id = ex.id.clone();
+                                        state.lan_exam_right_tab = 1;
+                                    }
+                                    if ui.small_button("📊 Bài nộp").clicked() {
+                                        state.lan_exam_selected_id = ex.id.clone();
+                                        state.lan_exam_right_tab = 0;
                                     }
                                     if ui.small_button(RichText::new("Xóa").color(DANGER)).clicked() {
                                         delete_exam_id = Some(ex.id.clone());
@@ -502,12 +525,29 @@ fn draw_lan_exam_portal(ui: &mut Ui, state: &mut AppState) {
         if let Some(ex) = sel_exam {
             let subs = state.exam_web.submission_summaries(Some(&ex.id));
             ui.horizontal_wrapped(|ui| {
-                ui.label(
-                    RichText::new(format!("📊 Bài nộp trực tiếp: {} ({} bài)", ex.title, subs.len()))
-                        .strong()
-                        .size(14.0)
-                        .color(BLUE3),
-                );
+                if ui
+                    .selectable_label(
+                        state.lan_exam_right_tab == 0,
+                        RichText::new(format!("📊 Bài nộp trực tiếp ({})", subs.len())).strong(),
+                    )
+                    .clicked()
+                {
+                    state.lan_exam_right_tab = 0;
+                }
+                if ui
+                    .selectable_label(
+                        state.lan_exam_right_tab == 1,
+                        RichText::new(format!(
+                            "👁 Xem trước đề & Đáp án ({} TN · {} TL)",
+                            ex.mc_count, ex.essay_count
+                        ))
+                        .strong(),
+                    )
+                    .clicked()
+                {
+                    state.lan_exam_right_tab = 1;
+                }
+                ui.separator();
                 if ui
                     .add(
                         egui::Button::new(RichText::new("📥 Ghi điểm vào Sổ điểm (cột TX)").strong().size(11.5).color(Color32::WHITE))
@@ -535,6 +575,10 @@ fn draw_lan_exam_portal(ui: &mut Ui, state: &mut AppState) {
                         );
                     }
                 }
+                if ui.small_button("📂 Thư mục tệp Tự luận").on_hover_text("Mở thư mục chứa các tệp Word, Excel, PowerPoint... học sinh nộp trong phần Tự luận / Thực hành").clicked() {
+                    let dir = crate::exam_server::essay_uploads_dir();
+                    persistence::open_in_explorer(&dir);
+                }
                 if ui.small_button("Mở chấm tự luận / Xuất Excel").clicked() {
                     let u = state.exam_web.teacher_url("manage_exams", &teacher_display, &school_display);
                     open_local_browser_url(&u);
@@ -542,15 +586,67 @@ fn draw_lan_exam_portal(ui: &mut Ui, state: &mut AppState) {
             });
             ui.label(
                 RichText::new(format!(
-                    "Địa chỉ thi LAN: http://{}:{}/?code={}  (Học sinh vào trực tiếp không cần đăng nhập Google)",
-                    state.local_ip, state.exam_web.port, ex.access_code
+                    "{} · {} · Mã phòng: {} · Địa chỉ thi LAN: http://{}:{}/?code={}",
+                    ex.title, ex.grade, ex.access_code, state.local_ip, state.exam_web.port, ex.access_code
                 ))
                 .size(11.5)
                 .color(OK),
             );
             ui.separator();
 
-            if subs.is_empty() {
+            if state.lan_exam_right_tab == 1 {
+                let q_list = state.exam_web.exam_questions_preview(&ex.id);
+                egui::ScrollArea::vertical().id_salt("lan_exam_preview_sc").show(ui, |ui| {
+                    for q in &q_list {
+                        egui::Frame::NONE
+                            .fill(if q.is_essay {
+                                Color32::from_rgb(0xFF, 0xFB, 0xEB)
+                            } else {
+                                Color32::from_rgb(0xF8, 0xFA, 0xFC)
+                            })
+                            .stroke(Stroke::new(1.0_f32, LINE))
+                            .corner_radius(6.0)
+                            .inner_margin(8.0)
+                            .show(ui, |ui| {
+                                let badge = if q.is_essay { "Tự luận" } else { "Trắc nghiệm" };
+                                ui.label(
+                                    RichText::new(format!("Câu {} [{}]: {}", q.order, badge, q.text))
+                                        .strong()
+                                        .size(12.5)
+                                        .color(INK),
+                                );
+                                if q.is_essay {
+                                    if !q.sample_answer.is_empty() {
+                                        ui.label(
+                                            RichText::new(format!("Hướng dẫn chấm: {}", q.sample_answer))
+                                                .size(11.5)
+                                                .color(OK),
+                                        );
+                                    }
+                                } else {
+                                    for (oid, otxt) in &q.options {
+                                        let is_corr = oid.eq_ignore_ascii_case(&q.correct_id);
+                                        if is_corr {
+                                            ui.label(
+                                                RichText::new(format!("  ✔ {oid}. {otxt}"))
+                                                    .strong()
+                                                    .size(12.0)
+                                                    .color(OK),
+                                            );
+                                        } else {
+                                            ui.label(
+                                                RichText::new(format!("    {oid}. {otxt}"))
+                                                    .size(12.0)
+                                                    .color(MUTED),
+                                            );
+                                        }
+                                    }
+                                }
+                            });
+                        ui.add_space(4.0);
+                    }
+                });
+            } else if subs.is_empty() {
                 ui.add_space(16.0);
                 ui.label(
                     RichText::new("Chưa có học sinh nào nộp bài cho đề này. Bấm '🚀 Phát đề xuống máy học sinh' bên trái để bắt đầu — điểm sẽ tự động hiện lên tại đây ngay khi học sinh bấm Nộp bài!")
@@ -570,6 +666,7 @@ fn draw_lan_exam_portal(ui: &mut Ui, state: &mut AppState) {
                             ui.label(RichText::new("TN").strong());
                             ui.label(RichText::new("TL").strong());
                             ui.label(RichText::new("Tổng điểm").strong());
+                            ui.label(RichText::new("Tệp nộp").strong());
                             ui.label(RichText::new("Rời tab").strong());
                             ui.label(RichText::new("Sổ điểm").strong());
                             ui.end_row();
@@ -589,6 +686,19 @@ fn draw_lan_exam_portal(ui: &mut Ui, state: &mut AppState) {
                                     DANGER
                                 };
                                 ui.label(RichText::new(format!("{:.2}", s.score)).strong().color(sc_col));
+                                if s.attached_files.is_empty() {
+                                    ui.label(RichText::new("—").color(MUTED));
+                                } else {
+                                    let f_lbl = format!("📎 {} tệp", s.attached_files.len());
+                                    if ui
+                                        .small_button(RichText::new(f_lbl).color(BLUE3))
+                                        .on_hover_text(s.attached_files.join("\n"))
+                                        .clicked()
+                                    {
+                                        let dir = crate::exam_server::essay_uploads_dir();
+                                        persistence::open_in_explorer(&dir);
+                                    }
+                                }
                                 let v_col = if s.violations > 0 { DANGER } else { MUTED };
                                 ui.label(RichText::new(format!("{} lần", s.violations)).color(v_col));
                                 if state.synced_lan_sub_ids.contains(&s.id) {
@@ -783,6 +893,7 @@ pub fn draw_quiz_tab(ui: &mut Ui, state: &mut AppState) {
 
             let q_search = state.quiz_search.to_lowercase();
             let mut start_idx: Option<usize> = None;
+            let mut delete_quiz_idx: Option<usize> = None;
             egui::ScrollArea::vertical().show(ui, |ui| {
                 for (i, qz) in state.quizzes.iter().enumerate() {
                     let hay = format!("{} {} {} {}", qz.subject, qz.grade, qz.lesson, qz.title).to_lowercase();
@@ -805,12 +916,34 @@ pub fn draw_quiz_tab(ui: &mut Ui, state: &mut AppState) {
                                 if ui.add(egui::Button::new(RichText::new("▶ Chơi ngay").color(Color32::WHITE).size(11.5)).fill(OK)).clicked() {
                                     start_idx = Some(i);
                                 }
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    if ui
+                                        .small_button(RichText::new("🗑 Xóa").color(DANGER).size(11.5))
+                                        .on_hover_text("Xóa chủ đề / bộ câu hỏi này khỏi Ngân hàng")
+                                        .clicked()
+                                    {
+                                        delete_quiz_idx = Some(i);
+                                    }
+                                });
                             });
                         });
                     ui.add_space(5.0);
                 }
             });
-            if let Some(i) = start_idx {
+            if let Some(del_i) = delete_quiz_idx {
+                if del_i < state.quizzes.len() {
+                    let removed_title = state.quizzes.remove(del_i).title;
+                    if state.quizzes.is_empty() {
+                        state.selected_quiz_idx = 0;
+                    } else if state.selected_quiz_idx >= state.quizzes.len() {
+                        state.selected_quiz_idx = state.quizzes.len() - 1;
+                    } else if del_i < state.selected_quiz_idx {
+                        state.selected_quiz_idx = state.selected_quiz_idx.saturating_sub(1);
+                    }
+                    state.mark_dirty();
+                    state.toast(format!("🗑 Đã xóa chủ đề trắc nghiệm '{removed_title}'."), false);
+                }
+            } else if let Some(i) = start_idx {
                 start_live_quiz(state, i);
             }
         });
@@ -823,6 +956,7 @@ pub fn draw_quiz_tab(ui: &mut Ui, state: &mut AppState) {
                 ui.label("Chọn một bộ câu hỏi ở cột bên trái.");
                 return;
             }
+            let mut del_current_quiz = false;
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Biên tập bộ câu hỏi").strong().size(15.0).color(BLUE3));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -832,8 +966,20 @@ pub fn draw_quiz_tab(ui: &mut Ui, state: &mut AppState) {
                     if ui.button("📤 Xuất đề (.json & Word .txt)").clicked() {
                         export_quiz_files(state, idx);
                     }
+                    if ui.button(RichText::new("🗑 Xóa chủ đề này").color(DANGER)).clicked() {
+                        del_current_quiz = true;
+                    }
                 });
             });
+            if del_current_quiz && idx < state.quizzes.len() {
+                let removed_title = state.quizzes.remove(idx).title;
+                if state.selected_quiz_idx >= state.quizzes.len() {
+                    state.selected_quiz_idx = state.quizzes.len().saturating_sub(1);
+                }
+                state.mark_dirty();
+                state.toast(format!("🗑 Đã xóa chủ đề trắc nghiệm '{removed_title}'."), false);
+                return;
+            }
             ui.label(
                 RichText::new("Luật điểm Ver 16: Đúng +10đ · Chuỗi 3 câu +10đ · Chuỗi 6 câu +20đ · Chuỗi 10 câu tặng +1 lượt làm lại câu sai · Bằng điểm xét tốc độ.")
                     .size(11.5)
@@ -844,14 +990,14 @@ pub fn draw_quiz_tab(ui: &mut Ui, state: &mut AppState) {
             if let Some(qz) = state.quizzes.get_mut(idx) {
                 egui::Grid::new("qz_meta").num_columns(4).spacing([8.0, 6.0]).show(ui, |ui| {
                     ui.label("Tên đề:");
-                    ui.add(egui::TextEdit::singleline(&mut qz.title).desired_width(240.0));
+                    ui.add(egui::TextEdit::singleline(&mut qz.title).desired_width(300.0));
                     ui.label("Môn:");
-                    ui.add(egui::TextEdit::singleline(&mut qz.subject).desired_width(120.0));
+                    ui.add(egui::TextEdit::singleline(&mut qz.subject).desired_width(130.0));
                     ui.end_row();
                     ui.label("Khối:");
-                    ui.add(egui::TextEdit::singleline(&mut qz.grade).desired_width(120.0));
+                    ui.add(egui::TextEdit::singleline(&mut qz.grade).desired_width(130.0));
                     ui.label("Bài học:");
-                    ui.add(egui::TextEdit::singleline(&mut qz.lesson).desired_width(220.0));
+                    ui.add(egui::TextEdit::singleline(&mut qz.lesson).desired_width(300.0));
                     ui.end_row();
                 });
                 ui.add_space(6.0);
@@ -885,9 +1031,10 @@ pub fn draw_quiz_tab(ui: &mut Ui, state: &mut AppState) {
                                                 q.correct = opt_i;
                                             }
                                             ui.radio_value(&mut q.correct, opt_i, "");
-                                            ui.add(egui::TextEdit::singleline(&mut q.options[opt_i]).desired_width(ui.available_width() - 10.0));
+                                            let reserve = if is_c { 48.0 } else { 10.0 };
+                                            ui.add(egui::TextEdit::singleline(&mut q.options[opt_i]).desired_width((ui.available_width() - reserve).max(80.0)));
                                             if is_c {
-                                                ui.label(RichText::new("Đúng").size(11.0).color(OK));
+                                                ui.label(RichText::new("Đúng").size(11.0).strong().color(OK));
                                             }
                                         });
                                     }

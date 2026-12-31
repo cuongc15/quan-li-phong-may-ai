@@ -49,13 +49,32 @@ fn main() {
         return;
     }
 
+    // Chế độ dự phòng tự khởi động qua HKCU\Run & Startup: chờ 4.5s nhường tác vụ Admin (QLPM_MayTram_Logon) chạy trước.
+    // Nếu tác vụ Admin đã chạy thì thoát êm; nếu vì lý do gì Task Scheduler không kích hoạt (đổi tên máy, khác tài khoản...) thì tự chạy ngay!
+    if args.iter().any(|a| a == "--startup-fallback") {
+        std::thread::sleep(std::time::Duration::from_millis(4500));
+        if ui::mutex_exists("Local\\QLPM_MayTram_SingleInstance") {
+            return;
+        }
+    }
+
+    let elevated = is_running_elevated();
     if !ui::single_instance() {
-        return; // đã có một bản đang chạy trong phiên này
+        // Nếu bản quyền Admin khởi chạy trễ hơn bản dự phòng quyền thường -> chủ động tiếp quản để luôn giữ quyền Admin
+        if elevated && !ui::mutex_exists("Local\\QLPM_MayTram_Elevated") {
+            if !takeover_non_elevated_instance() {
+                return;
+            }
+        } else {
+            return; // đã có một bản đang chạy trong phiên này
+        }
+    }
+    if elevated {
+        let _ = ui::acquire_named_mutex("Local\\QLPM_MayTram_Elevated");
     }
     ui::set_dpi_aware();
 
     let cfg = state::AgentConfig::load();
-    let elevated = is_running_elevated();
     state::log(&format!(
         "Khởi động máy trạm v{} (mã phòng đã cấu hình, máy chủ: {}, bảo vệ: {}, quyền: {})",
         qlpm_common::VERSION,
@@ -63,6 +82,15 @@ fn main() {
         if cfg.watchdog_enabled { "bật" } else { "tắt" },
         if elevated { "Quản trị viên (Admin)" } else { "Người dùng thường" }
     ));
+
+    // Tự động sửa chữa khóa tự khởi động 3 lớp & đồng bộ tên/phiên bản trong Windows Registry trên máy học sinh
+    if cfg.watchdog_enabled {
+        if let Ok(self_exe) = std::env::current_exe() {
+            std::thread::spawn(move || {
+                ensure_autostart_and_registry(&self_exe);
+            });
+        }
+    }
 
     actions::start_background_workers(cfg.clone());
     net::start(cfg);
@@ -270,42 +298,9 @@ fn perform_self_upgrade_apply(raw_args: &[String]) {
         let _ = std::fs::write(state::data_dir().join("agent.json"), &json);
     }
 
-    // Cập nhật tự khởi động cùng Windows trỏ tới bản mới:
-    // Nếu tiến trình nâng cấp đang có quyền Quản trị viên, cập nhật tác vụ Task Scheduler (RL HIGHEST)
-    // và xóa khóa Run/Startup quyền thường cũ để không tranh chấp mutex khi đăng nhập lại.
-    let quoted = format!("\"{}\"", launch_exe.display());
-    if register_elevated_logon_task(&launch_exe) {
-        let _ = std::process::Command::new("reg")
-            .creation_flags(CREATE_NO_WINDOW)
-            .args([
-                "delete",
-                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
-                "/v",
-                "QLPM_MayTram",
-                "/f",
-            ])
-            .status();
-        if let Ok(appdata) = std::env::var("APPDATA") {
-            let startup_lnk = PathBuf::from(appdata)
-                .join(r"Microsoft\Windows\Start Menu\Programs\Startup\QLPM_MayTram.lnk");
-            let _ = std::fs::remove_file(startup_lnk);
-        }
-    } else {
-        let _ = std::process::Command::new("reg")
-            .creation_flags(CREATE_NO_WINDOW)
-            .args([
-                "add",
-                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
-                "/v",
-                "QLPM_MayTram",
-                "/t",
-                "REG_SZ",
-                "/d",
-                &quoted,
-                "/f",
-            ])
-            .status();
-    }
+    // Cập nhật đầy đủ 3 lớp tự khởi động (Task Scheduler Admin + HKCU\Run dự phòng + Startup .lnk dự phòng)
+    // và đồng bộ tên/phiên bản phần mềm trong Windows Registry (xóa nhãn cũ Ver 16.1).
+    ensure_autostart_and_registry(&launch_exe);
 
     // Chỉ xóa stop.token SAU KHI tiến trình cũ đã thoát hẳn và bản mới đã ghi xong
     for tf in token_files {
@@ -320,6 +315,192 @@ fn perform_self_upgrade_apply(raw_args: &[String]) {
         launch_cmd.current_dir(dir);
     }
     let _ = launch_cmd.spawn();
+}
+
+/// Khi bản Admin khởi động sau bản dự phòng quyền thường, dừng êm bản quyền thường để tiếp quản quyền Admin.
+fn takeover_non_elevated_instance() -> bool {
+    use sysinfo::{ProcessesToUpdate, System};
+    let my_pid = std::process::id();
+    let cfg = state::AgentConfig::load();
+    let tok = qlpm_common::stop_token(&cfg.uninstall_hash, qlpm_common::current_epoch_min());
+    let mut token_files = Vec::new();
+    for dir in [
+        Some(state::data_dir()),
+        std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let tf = dir.join("stop.token");
+        if std::fs::write(&tf, &tok).is_ok() {
+            token_files.push(tf);
+        }
+    }
+
+    let mut sys = System::new();
+    let start = std::time::Instant::now();
+    let mut acquired = false;
+    while start.elapsed() < std::time::Duration::from_millis(3000) {
+        if ui::single_instance() {
+            acquired = true;
+            break;
+        }
+        if start.elapsed() > std::time::Duration::from_millis(1200) {
+            sys.refresh_processes(ProcessesToUpdate::All, true);
+            for (pid, pr) in sys.processes() {
+                if pid.as_u32() == my_pid {
+                    continue;
+                }
+                let pname = pr.name().to_string_lossy().to_lowercase();
+                if pname == "maytram.exe" || pname == "maytram_ver16.exe" {
+                    let _ = pr.kill();
+                }
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(150));
+    }
+
+    for tf in token_files {
+        let _ = std::fs::remove_file(tf);
+    }
+    acquired
+}
+
+/// Bảo đảm đồng thời 3 lớp tự khởi động bền vững (không bao giờ mất khi đổi tên máy tính hay khác tài khoản)
+/// và cập nhật đúng DisplayName / DisplayVersion trong Windows Uninstall Registry (xóa nhãn cũ "Ver 16.1").
+fn ensure_autostart_and_registry(agent_exe: &std::path::Path) {
+    use std::os::windows::process::CommandExt;
+    use std::path::PathBuf;
+    use std::process::{Command, Stdio};
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let elevated = is_running_elevated();
+
+    // 1. Lớp 1 (Admin): Tác vụ Task Scheduler kích hoạt cho MỌI phiên đăng nhập (-AtLogOn, không khóa cứng tên máy cũ)
+    if elevated {
+        let _ = register_elevated_logon_task(agent_exe);
+    }
+
+    // 2. Lớp 2 (Dự phòng): Khóa HKCU\Run với cờ --startup-fallback (luôn giữ lại, tự nhường bản Admin 4.5s)
+    let fallback_cmd = format!("\"{}\" --startup-fallback", agent_exe.display());
+    let _ = Command::new("reg")
+        .creation_flags(CREATE_NO_WINDOW)
+        .args([
+            "add",
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+            "/v",
+            "QLPM_MayTram",
+            "/t",
+            "REG_SZ",
+            "/d",
+            &fallback_cmd,
+            "/f",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+
+    // Xóa cờ tắt khởi động trong Task Manager (StartupApproved) nếu từng bị học sinh/Windows vô hiệu hóa
+    for approved_key in [
+        (r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run", "QLPM_MayTram"),
+        (r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder", "QLPM_MayTram.lnk"),
+    ] {
+        let _ = Command::new("reg")
+            .creation_flags(CREATE_NO_WINDOW)
+            .args(["delete", approved_key.0, "/v", approved_key.1, "/f"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+
+    // 3. Lớp 3 (Dự phòng): Lối tắt trong thư mục Startup (%APPDATA%\...\Startup\QLPM_MayTram.lnk) với --startup-fallback
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        let startup_lnk = PathBuf::from(appdata)
+            .join(r"Microsoft\Windows\Start Menu\Programs\Startup\QLPM_MayTram.lnk");
+        let esc = |s: &str| s.replace('\'', "''");
+        let lnk_s = esc(&startup_lnk.display().to_string());
+        let exe_s = esc(&agent_exe.display().to_string());
+        let dir_s = esc(
+            &agent_exe
+                .parent()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default(),
+        );
+        let ps_lnk = format!(
+            "$ErrorActionPreference='SilentlyContinue'; \
+             $w=New-Object -ComObject WScript.Shell; \
+             $s=$w.CreateShortcut('{lnk_s}'); \
+             $s.TargetPath='{exe_s}'; \
+             $s.Arguments='--startup-fallback'; \
+             $s.WorkingDirectory='{dir_s}'; \
+             $s.Description='Tu khoi dong May tram phong may'; \
+             $s.Save()"
+        );
+        let _ = Command::new("powershell")
+            .creation_flags(CREATE_NO_WINDOW)
+            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps_lnk])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+
+    // 4. Đồng bộ tên & phiên bản hiện tại trong Windows Registry (sửa dứt điểm các máy còn hiện "Ver 16.1" sau khi nâng cấp qua LAN)
+    let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\QuanLiPhongMay";
+    let _ = Command::new("reg")
+        .creation_flags(CREATE_NO_WINDOW)
+        .args(["add", key, "/v", "DisplayName", "/d", "Quản lí phòng máy AI", "/f"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    let _ = Command::new("reg")
+        .creation_flags(CREATE_NO_WINDOW)
+        .args(["add", key, "/v", "DisplayVersion", "/d", qlpm_common::VERSION, "/f"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    let _ = Command::new("reg")
+        .creation_flags(CREATE_NO_WINDOW)
+        .args([
+            "add",
+            key,
+            "/v",
+            "Publisher",
+            "/d",
+            "Nguyễn Biên Cương - Giáo viên Tin học, Trường THCS Nguyễn Đôn, xã Sơn Tịnh, tỉnh Quảng Ngãi",
+            "/f",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+
+    // Dọn các mục Uninstall cũ khác khóa (nếu bản Ver 16.1 cũ tạo subkey riêng có chữ "Ver 16.1")
+    let ps_clean = format!(
+        "$ErrorActionPreference='SilentlyContinue'; \
+         $roots=@('HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall','HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall','HKLM:\\Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall'); \
+         foreach($r in $roots){{ Get-ChildItem $r | ForEach-Object {{ \
+             $p=Get-ItemProperty $_.PSPath; \
+             if($p.DisplayName -like 'Quản lí phòng máy AI Ver 16.*'){{ \
+                 if($_.PSChildName -eq 'QuanLiPhongMay'){{ \
+                     Set-ItemProperty $_.PSPath -Name DisplayName -Value 'Quản lí phòng máy AI'; \
+                     Set-ItemProperty $_.PSPath -Name DisplayVersion -Value '{}'; \
+                 }} else {{ Remove-Item $_.PSPath -Recurse -Force }} \
+             }} \
+         }} }}",
+        qlpm_common::VERSION
+    );
+    let _ = Command::new("powershell")
+        .creation_flags(CREATE_NO_WINDOW)
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps_clean])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
 }
 
 fn is_running_elevated() -> bool {
@@ -350,14 +531,20 @@ fn register_elevated_logon_task(agent_exe: &std::path::Path) -> bool {
             .map(|p| p.display().to_string())
             .unwrap_or_default(),
     );
+    // Dùng -AtLogOn cho MỌI người dùng (không khóa cứng tên máy tính/user cũ) và nhóm BUILTIN\Users (S-1-5-32-545) với RunLevel Highest
     let ps = format!(
         "$ErrorActionPreference='Stop'; \
-         $u=[System.Security.Principal.WindowsIdentity]::GetCurrent().Name; \
          $act=New-ScheduledTaskAction -Execute '{exe_s}' -WorkingDirectory '{dir_s}'; \
-         $trg=New-ScheduledTaskTrigger -AtLogOn -User $u; \
-         $pri=New-ScheduledTaskPrincipal -UserId $u -LogonType Interactive -RunLevel Highest; \
+         $trg=New-ScheduledTaskTrigger -AtLogOn; \
          $set=New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Seconds 0) -MultipleInstances IgnoreNew; \
-         Register-ScheduledTask -TaskName 'QLPM_MayTram_Logon' -Action $act -Trigger $trg -Principal $pri -Settings $set -Force | Out-Null"
+         try {{ \
+             $pri=New-ScheduledTaskPrincipal -GroupId 'S-1-5-32-545' -RunLevel Highest; \
+             Register-ScheduledTask -TaskName 'QLPM_MayTram_Logon' -Action $act -Trigger $trg -Principal $pri -Settings $set -Force | Out-Null \
+         }} catch {{ \
+             $u=[System.Security.Principal.WindowsIdentity]::GetCurrent().Name; \
+             $pri=New-ScheduledTaskPrincipal -UserId $u -LogonType Interactive -RunLevel Highest; \
+             Register-ScheduledTask -TaskName 'QLPM_MayTram_Logon' -Action $act -Trigger $trg -Principal $pri -Settings $set -Force | Out-Null \
+         }}"
     );
     if Command::new("powershell")
         .creation_flags(CREATE_NO_WINDOW)

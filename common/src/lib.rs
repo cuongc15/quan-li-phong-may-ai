@@ -5,10 +5,18 @@ pub mod capture;
 pub mod license;
 pub mod proto;
 
-pub const VERSION: &str = "16.8.1";
-pub const BUILD_DATE: &str = "29/12/2026";
+pub const VERSION: &str = "16.8.3";
+pub const BUILD_DATE: &str = "31/12/2026";
 /// Nhật ký phiên bản hiển thị tại mục Giới thiệu / Thông tin phiên bản (không gắn vào tên phần mềm).
 pub const RELEASE_CHANGELOG: &[(&str, &str)] = &[
+    (
+        "16.8.3",
+        "Khắc phục triệt để lỗi một số máy trạm không tự khởi động ngầm cùng Windows và vẫn hiện tên cũ 'Ver 16.1': nâng cấp cơ chế tự khởi động 3 lớp bền vững (Task Scheduler Admin -AtLogOn không khóa cứng tên máy/user cũ + dự phòng HKCU\\Run & Startup .lnk tự nhường bản Admin 4.5s + xóa cờ StartupApproved bị chặn), bản Admin tự tiếp quản nếu chạy sau bản thường, và tự động cập nhật đồng bộ DisplayName/DisplayVersion trong Windows Registry cả khi nâng cấp từ xa qua LAN lẫn khi khởi động.",
+    ),
+    (
+        "16.8.2",
+        "Hỗ trợ đầy đủ toàn bộ phím tắt khi điều khiển máy trạm từ xa: chuyển tiếp nguyên bản Ctrl+C/V/X/A/S/Z/Y/F/W/T/P/R, Alt+*, Shift+Mũi tên/Home/End/Tab, F1–F12, Home/End/PageUp/PageDown/Insert/Delete (không còn bị chặn hoặc gõ đúp), bổ sung menu ⌨ Phím tắt nhanh (Alt+Tab, Win+D, Win+E, Win+R, Ctrl+Shift+Esc).",
+    ),
     (
         "16.8.1",
         "Sửa triệt để lỗi không gửi được tệp xuống máy trạm: sửa hộp thoại chọn tệp/thư mục giữ chuẩn tiếng Việt UTF-8 và luôn nổi trên cửa sổ chính, nới rộng thời gian ghi TCP (60–240s) + điều tiết nhịp gửi theo dung lượng chống ngắt kết nối khi gửi tệp lớn tới 32–40 máy, tự đổi tên dự phòng khi tệp trên máy học sinh đang mở, và hiển thị xác nhận đã nhận tệp từ máy trạm.",

@@ -479,6 +479,10 @@ fn known_folder(special_name: &str, fallback: PathBuf) -> PathBuf {
 /// Tạo lối tắt `.lnk` chuẩn Unicode UTF-16 qua COM `IShellLinkW` + `IPersistFile`
 /// (khắc phục triệt để lỗi `WScript.Shell` không lưu được tên tiếng Việt có dấu như `Quản lí...` và tự gán biểu tượng `.exe`).
 fn create_shortcut(lnk_path: &Path, target: &Path, work_dir: &Path, desc: &str) -> bool {
+    create_shortcut_with_args(lnk_path, target, "", work_dir, desc)
+}
+
+fn create_shortcut_with_args(lnk_path: &Path, target: &Path, args: &str, work_dir: &Path, desc: &str) -> bool {
     if let Some(parent) = lnk_path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
@@ -515,9 +519,10 @@ interface IShellLinkW {{
 public class QlpmShortcut {{
     [DllImport("shell32.dll")]
     public static extern void SHChangeNotify(int wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2);
-    public static void Save(string lnk, string target, string wd, string desc) {{
+    public static void Save(string lnk, string target, string args, string wd, string desc) {{
         IShellLinkW s = (IShellLinkW)(new ShellLink());
         s.SetPath(target);
+        if (!string.IsNullOrEmpty(args)) s.SetArguments(args);
         s.SetWorkingDirectory(wd);
         s.SetDescription(desc);
         s.SetIconLocation(target, 0);
@@ -525,9 +530,10 @@ public class QlpmShortcut {{
         SHChangeNotify(0x08000000, 0, IntPtr.Zero, IntPtr.Zero);
     }}
 }}
-'@; [QlpmShortcut]::Save('{lnk}', '{tgt}', '{wd}', '{dsc}')"#,
+'@; [QlpmShortcut]::Save('{lnk}', '{tgt}', '{arg}', '{wd}', '{dsc}')"#,
         lnk = esc(&lnk_path.display().to_string()),
         tgt = esc(&target.display().to_string()),
+        arg = esc(args),
         wd = esc(&work_dir.display().to_string()),
         dsc = esc(desc),
     );
@@ -589,12 +595,17 @@ fn register_elevated_logon_task(agent_exe: &Path) -> bool {
     );
     let ps = format!(
         "$ErrorActionPreference='Stop'; \
-         $u=[System.Security.Principal.WindowsIdentity]::GetCurrent().Name; \
          $act=New-ScheduledTaskAction -Execute '{exe_s}' -WorkingDirectory '{dir_s}'; \
-         $trg=New-ScheduledTaskTrigger -AtLogOn -User $u; \
-         $pri=New-ScheduledTaskPrincipal -UserId $u -LogonType Interactive -RunLevel Highest; \
+         $trg=New-ScheduledTaskTrigger -AtLogOn; \
          $set=New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Seconds 0) -MultipleInstances IgnoreNew; \
-         Register-ScheduledTask -TaskName 'QLPM_MayTram_Logon' -Action $act -Trigger $trg -Principal $pri -Settings $set -Force | Out-Null"
+         try {{ \
+             $pri=New-ScheduledTaskPrincipal -GroupId 'S-1-5-32-545' -RunLevel Highest; \
+             Register-ScheduledTask -TaskName 'QLPM_MayTram_Logon' -Action $act -Trigger $trg -Principal $pri -Settings $set -Force | Out-Null \
+         }} catch {{ \
+             $u=[System.Security.Principal.WindowsIdentity]::GetCurrent().Name; \
+             $pri=New-ScheduledTaskPrincipal -UserId $u -LogonType Interactive -RunLevel Highest; \
+             Register-ScheduledTask -TaskName 'QLPM_MayTram_Logon' -Action $act -Trigger $trg -Principal $pri -Settings $set -Force | Out-Null \
+         }}"
     );
     if hidden_cmd("powershell")
         .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps])
@@ -824,9 +835,10 @@ fn perform_install(
             ])
             .status();
 
-        // Đăng ký tự động khởi động cùng Windows khi đăng nhập (chỉ khi cài riêng Máy học sinh)
+        // Đăng ký tự động khởi động 3 lớp bền vững cùng Windows khi đăng nhập (chỉ khi cài riêng Máy học sinh)
         if role == InstallRole::Student {
             let quoted = format!("\"{}\"", agent_exe.display());
+            let fallback_cmd = format!("\"{}\" --startup-fallback", agent_exe.display());
             let startup = known_folder(
                 "Startup",
                 PathBuf::from(std::env::var("APPDATA").unwrap_or_default())
@@ -834,42 +846,53 @@ fn perform_install(
             );
             let startup_lnk = startup.join("QLPM_MayTram.lnk");
 
-            // Ưu tiên đăng ký tác vụ Task Scheduler quyền cao nhất (RL HIGHEST) để điều khiển được cả cửa sổ Admin
-            // (Ethernet Properties, Task Manager...) và chạy lệnh đổi IP / cài phần mềm từ xa không bị UIPI chặn.
-            if register_elevated_logon_task(&agent_exe) {
-                // Xóa khóa Run & Startup quyền thường cũ để tránh bản quyền thường khởi động trước giành mất mutex single_instance!
-                let _ = hidden_cmd("reg")
-                    .args([
-                        "delete",
-                        r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
-                        "/v",
-                        "QLPM_MayTram",
-                        "/f",
-                    ])
-                    .status();
-                let _ = std::fs::remove_file(&startup_lnk);
-                log.push("✔ Đã kích hoạt tự khởi động quyền Quản trị viên (RL HIGHEST — hỗ trợ điều khiển cửa sổ Admin & lệnh hệ thống) + Watchdog.".into());
+            // Lớp 1 (Admin): Tác vụ Task Scheduler quyền cao nhất (RL HIGHEST, không khóa cứng tên máy cũ)
+            let elevated_ok = register_elevated_logon_task(&agent_exe);
+
+            // Lớp 2 & 3 (Dự phòng): Luôn duy trì khóa HKCU\Run và Startup .lnk với --startup-fallback
+            // (tự chờ 4.5s nhường bản Admin chạy trước; đảm bảo 100% không bao giờ mất tự khởi động sau khi đổi tên máy!)
+            let _ = hidden_cmd("reg")
+                .args([
+                    "add",
+                    r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+                    "/v",
+                    "QLPM_MayTram",
+                    "/t",
+                    "REG_SZ",
+                    "/d",
+                    &fallback_cmd,
+                    "/f",
+                ])
+                .status();
+            let _ = hidden_cmd("reg")
+                .args([
+                    "delete",
+                    r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run",
+                    "/v",
+                    "QLPM_MayTram",
+                    "/f",
+                ])
+                .status();
+            let _ = hidden_cmd("reg")
+                .args([
+                    "delete",
+                    r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder",
+                    "/v",
+                    "QLPM_MayTram.lnk",
+                    "/f",
+                ])
+                .status();
+            create_shortcut_with_args(
+                &startup_lnk,
+                &agent_exe,
+                "--startup-fallback",
+                &agent_dir,
+                "Tự khởi động Máy trạm phòng máy",
+            );
+
+            if elevated_ok {
+                log.push("✔ Đã kích hoạt tự khởi động 3 lớp (Task Scheduler Admin RL HIGHEST + HKCU\\Run & Startup dự phòng) + Watchdog.".into());
             } else {
-                // Dự phòng khi không có quyền Quản trị viên: dùng tự khởi động quyền thường
-                let _ = hidden_cmd("reg")
-                    .args([
-                        "add",
-                        r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
-                        "/v",
-                        "QLPM_MayTram",
-                        "/t",
-                        "REG_SZ",
-                        "/d",
-                        &quoted,
-                        "/f",
-                    ])
-                    .status();
-                create_shortcut(
-                    &startup_lnk,
-                    &agent_exe,
-                    &agent_dir,
-                    "Tự khởi động Máy trạm phòng máy",
-                );
                 let _ = hidden_cmd("schtasks")
                     .args([
                         "/Create",
@@ -882,7 +905,7 @@ fn perform_install(
                         "/F",
                     ])
                     .status();
-                log.push("⚠ Không thể đăng ký quyền Quản trị viên; đã chuyển sang tự khởi động quyền thường + Watchdog.".into());
+                log.push("⚠ Không thể đăng ký quyền Quản trị viên; đã bật tự khởi động 3 lớp quyền thường + Watchdog.".into());
             }
         }
         if create_desktop_icon {
@@ -919,6 +942,16 @@ fn perform_install(
             .status();
         let _ = hidden_cmd("reg")
             .args(["add", key, "/v", "UninstallString", "/d", &uninst_cmd, "/f"])
+            .status();
+        // Dọn mọi mục Uninstall cũ có tên "Quản lí phòng máy AI Ver 16.1" nếu từng cài từ phiên bản cũ
+        let ps_clean = "$ErrorActionPreference='SilentlyContinue'; \
+            $roots=@('HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall','HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall','HKLM:\\Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall'); \
+            foreach($r in $roots){ Get-ChildItem $r | ForEach-Object { \
+                $p=Get-ItemProperty $_.PSPath; \
+                if($p.DisplayName -like 'Quản lí phòng máy AI Ver 16.*' -and $_.PSChildName -ne 'QuanLiPhongMay'){ Remove-Item $_.PSPath -Recurse -Force } \
+            } }";
+        let _ = hidden_cmd("powershell")
+            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_clean])
             .status();
     }
 

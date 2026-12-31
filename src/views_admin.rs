@@ -2674,6 +2674,49 @@ pub fn draw_overlays(ctx: &egui::Context, state: &mut AppState) {
                             if ui.button("Alt+F4").clicked() {
                                 send_vk_combo(state, &rc_id, 0x12, 0x73);
                             }
+                            ui.menu_button("⌨ Phím tắt", |ui| {
+                                if ui.button("Alt+Tab (Chuyển cửa sổ)").clicked() {
+                                    send_vk_combo(state, &rc_id, 0x12, 0x09);
+                                    ui.close_menu();
+                                }
+                                if ui.button("Win+D (Hiện Desktop)").clicked() {
+                                    send_vk_combo(state, &rc_id, 0x5B, 0x44);
+                                    ui.close_menu();
+                                }
+                                if ui.button("Win+E (Mở File Explorer)").clicked() {
+                                    send_vk_combo(state, &rc_id, 0x5B, 0x45);
+                                    ui.close_menu();
+                                }
+                                if ui.button("Win+R (Hộp thoại Run)").clicked() {
+                                    send_vk_combo(state, &rc_id, 0x5B, 0x52);
+                                    ui.close_menu();
+                                }
+                                if ui.button("Ctrl+Shift+Esc (Task Manager)").clicked() {
+                                    send_vk_multi_combo(state, &rc_id, &[0x11, 0x10], 0x1B);
+                                    ui.close_menu();
+                                }
+                                ui.separator();
+                                if ui.button("Ctrl+A (Chọn tất cả)").clicked() {
+                                    send_vk_combo(state, &rc_id, 0x11, 0x41);
+                                    ui.close_menu();
+                                }
+                                if ui.button("Ctrl+C (Sao chép)").clicked() {
+                                    send_vk_combo(state, &rc_id, 0x11, 0x43);
+                                    ui.close_menu();
+                                }
+                                if ui.button("Ctrl+V (Dán)").clicked() {
+                                    send_vk_combo(state, &rc_id, 0x11, 0x56);
+                                    ui.close_menu();
+                                }
+                                if ui.button("Ctrl+S (Lưu)").clicked() {
+                                    send_vk_combo(state, &rc_id, 0x11, 0x53);
+                                    ui.close_menu();
+                                }
+                                if ui.button("Ctrl+Z (Hoàn tác)").clicked() {
+                                    send_vk_combo(state, &rc_id, 0x11, 0x5A);
+                                    ui.close_menu();
+                                }
+                            });
                             if ui.button("Khóa/Mở phím chuột").clicked() {
                                 state.stations[idx].input_locked = !state.stations[idx].input_locked;
                                 let on = state.stations[idx].input_locked;
@@ -4016,6 +4059,123 @@ fn send_vk_combo(state: &mut AppState, sid: &str, mod_vk: u16, key_vk: u16) {
     }
 }
 
+fn push_vk_key(out: &mut Vec<ToAgent>, vk: u16, down: bool) {
+    out.push(ToAgent::Input {
+        kind: "key".into(),
+        x: 0.0,
+        y: 0.0,
+        button: 0,
+        delta: 0,
+        vk,
+        down,
+        text: String::new(),
+    });
+}
+
+fn push_vk_combo(out: &mut Vec<ToAgent>, mods: &[u16], key_vk: u16) {
+    for &m in mods {
+        push_vk_key(out, m, true);
+    }
+    push_vk_key(out, key_vk, true);
+    push_vk_key(out, key_vk, false);
+    for &m in mods.iter().rev() {
+        push_vk_key(out, m, false);
+    }
+}
+
+fn send_vk_multi_combo(state: &mut AppState, sid: &str, mods: &[u16], key_vk: u16) {
+    let mut cmds = Vec::new();
+    push_vk_combo(&mut cmds, mods, key_vk);
+    for cmd in cmds {
+        state.dispatch_cmd(vec![sid.to_string()], cmd);
+    }
+}
+
+fn egui_key_to_vk(key: egui::Key) -> Option<(u16, bool)> {
+    // Trả về (Windows Virtual-Key code, is_special_non_printable)
+    use egui::Key;
+    match key {
+        // Phím điều hướng & chức năng (luôn gửi trực tiếp dù có/không có Ctrl/Alt)
+        Key::Enter => Some((0x0D, true)),
+        Key::Backspace => Some((0x08, true)),
+        Key::Tab => Some((0x09, true)),
+        Key::Escape => Some((0x1B, true)),
+        Key::Insert => Some((0x2D, true)),
+        Key::Delete => Some((0x2E, true)),
+        Key::Home => Some((0x24, true)),
+        Key::End => Some((0x23, true)),
+        Key::PageUp => Some((0x21, true)),
+        Key::PageDown => Some((0x22, true)),
+        Key::ArrowLeft => Some((0x25, true)),
+        Key::ArrowUp => Some((0x26, true)),
+        Key::ArrowRight => Some((0x27, true)),
+        Key::ArrowDown => Some((0x28, true)),
+        Key::F1 => Some((0x70, true)),
+        Key::F2 => Some((0x71, true)),
+        Key::F3 => Some((0x72, true)),
+        Key::F4 => Some((0x73, true)),
+        Key::F5 => Some((0x74, true)),
+        Key::F6 => Some((0x75, true)),
+        Key::F7 => Some((0x76, true)),
+        Key::F8 => Some((0x77, true)),
+        Key::F9 => Some((0x78, true)),
+        Key::F10 => Some((0x79, true)),
+        Key::F11 => Some((0x7A, true)),
+        Key::F12 => Some((0x7B, true)),
+        // Phím chữ cái A-Z (chỉ gửi dạng VK khi đi kèm Ctrl/Alt để không gõ đúp với Event::Text)
+        Key::A => Some((0x41, false)),
+        Key::B => Some((0x42, false)),
+        Key::C => Some((0x43, false)),
+        Key::D => Some((0x44, false)),
+        Key::E => Some((0x45, false)),
+        Key::F => Some((0x46, false)),
+        Key::G => Some((0x47, false)),
+        Key::H => Some((0x48, false)),
+        Key::I => Some((0x49, false)),
+        Key::J => Some((0x4A, false)),
+        Key::K => Some((0x4B, false)),
+        Key::L => Some((0x4C, false)),
+        Key::M => Some((0x4D, false)),
+        Key::N => Some((0x4E, false)),
+        Key::O => Some((0x4F, false)),
+        Key::P => Some((0x50, false)),
+        Key::Q => Some((0x51, false)),
+        Key::R => Some((0x52, false)),
+        Key::S => Some((0x53, false)),
+        Key::T => Some((0x54, false)),
+        Key::U => Some((0x55, false)),
+        Key::V => Some((0x56, false)),
+        Key::W => Some((0x57, false)),
+        Key::X => Some((0x58, false)),
+        Key::Y => Some((0x59, false)),
+        Key::Z => Some((0x5A, false)),
+        // Phím số 0-9 & dấu câu thường dùng trong tổ hợp phím (Ctrl+0, Ctrl+Plus, Ctrl+Minus, Ctrl+Space...)
+        Key::Num0 => Some((0x30, false)),
+        Key::Num1 => Some((0x31, false)),
+        Key::Num2 => Some((0x32, false)),
+        Key::Num3 => Some((0x33, false)),
+        Key::Num4 => Some((0x34, false)),
+        Key::Num5 => Some((0x35, false)),
+        Key::Num6 => Some((0x36, false)),
+        Key::Num7 => Some((0x37, false)),
+        Key::Num8 => Some((0x38, false)),
+        Key::Num9 => Some((0x39, false)),
+        Key::Space => Some((0x20, false)),
+        Key::Minus => Some((0xBD, false)),
+        Key::Plus | Key::Equals => Some((0xBB, false)),
+        Key::OpenBracket => Some((0xDB, false)),
+        Key::CloseBracket => Some((0xDD, false)),
+        Key::Backslash => Some((0xDC, false)),
+        Key::Semicolon => Some((0xBA, false)),
+        Key::Quote => Some((0xDE, false)),
+        Key::Comma => Some((0xBC, false)),
+        Key::Period => Some((0xBE, false)),
+        Key::Slash => Some((0xBF, false)),
+        Key::Backtick => Some((0xC0, false)),
+        _ => None,
+    }
+}
+
 fn forward_remote_input(
     ctx: &egui::Context,
     resp: &egui::Response,
@@ -4029,60 +4189,79 @@ fn forward_remote_input(
             ((pos.y - scr.min.y) / scr.height().max(1.0)).clamp(0.0, 1.0),
         )
     };
-    if resp.hovered() {
-        let mut out_cmds = Vec::new();
-        ctx.input(|i| {
-            for ev in &i.events {
-                match ev {
-                    egui::Event::PointerMoved(p) if scr.contains(*p) => {
-                        let (x, y) = norm(*p);
+    let hovered = resp.hovered();
+    let allow_kbd = !ctx.wants_keyboard_input();
+    let mut out_cmds = Vec::new();
+    ctx.input(|i| {
+        let mut sent_copy = false;
+        let mut sent_cut = false;
+        let mut sent_paste = false;
+        for ev in &i.events {
+            match ev {
+                egui::Event::PointerMoved(p) if hovered && scr.contains(*p) => {
+                    let (x, y) = norm(*p);
+                    out_cmds.push(ToAgent::Input {
+                        kind: "move".into(),
+                        x,
+                        y,
+                        button: 0,
+                        delta: 0,
+                        vk: 0,
+                        down: false,
+                        text: String::new(),
+                    });
+                }
+                egui::Event::PointerButton { pos, button, pressed, .. } if hovered && scr.contains(*pos) => {
+                    let (x, y) = norm(*pos);
+                    let b = match button {
+                        egui::PointerButton::Primary => 0,
+                        egui::PointerButton::Secondary => 1,
+                        egui::PointerButton::Middle => 2,
+                        _ => 0,
+                    };
+                    out_cmds.push(ToAgent::Input {
+                        kind: if *pressed { "down".into() } else { "up".into() },
+                        x,
+                        y,
+                        button: b,
+                        delta: 0,
+                        vk: 0,
+                        down: false,
+                        text: String::new(),
+                    });
+                }
+                egui::Event::MouseWheel { delta, .. } if hovered => {
+                    let d = (delta.y * 120.0) as i32;
+                    if d != 0 {
+                        let (x, y) = i.pointer.hover_pos().map(&norm).unwrap_or((0.5, 0.5));
                         out_cmds.push(ToAgent::Input {
-                            kind: "move".into(),
+                            kind: "wheel".into(),
                             x,
                             y,
                             button: 0,
-                            delta: 0,
+                            delta: d,
                             vk: 0,
                             down: false,
                             text: String::new(),
                         });
                     }
-                    egui::Event::PointerButton { pos, button, pressed, .. } if scr.contains(*pos) => {
-                        let (x, y) = norm(*pos);
-                        let b = match button {
-                            egui::PointerButton::Primary => 0,
-                            egui::PointerButton::Secondary => 1,
-                            egui::PointerButton::Middle => 2,
-                            _ => 0,
-                        };
-                        out_cmds.push(ToAgent::Input {
-                            kind: if *pressed { "down".into() } else { "up".into() },
-                            x,
-                            y,
-                            button: b,
-                            delta: 0,
-                            vk: 0,
-                            down: false,
-                            text: String::new(),
-                        });
-                    }
-                    egui::Event::MouseWheel { delta, .. } => {
-                        let d = (delta.y * 120.0) as i32;
-                        if d != 0 {
-                            let (x, y) = i.pointer.hover_pos().map(&norm).unwrap_or((0.5, 0.5));
-                            out_cmds.push(ToAgent::Input {
-                                kind: "wheel".into(),
-                                x,
-                                y,
-                                button: 0,
-                                delta: d,
-                                vk: 0,
-                                down: false,
-                                text: String::new(),
-                            });
-                        }
-                    }
-                    egui::Event::Text(txt) if !txt.is_empty() => {
+                }
+                // egui chuyển Ctrl+C / Ctrl+X / Ctrl+V thành Event::Copy / Cut / Paste — chuyển tiếp nguyên bản sang máy trạm!
+                egui::Event::Copy if allow_kbd => {
+                    sent_copy = true;
+                    push_vk_combo(&mut out_cmds, &[0x11], 0x43);
+                }
+                egui::Event::Cut if allow_kbd => {
+                    sent_cut = true;
+                    push_vk_combo(&mut out_cmds, &[0x11], 0x58);
+                }
+                egui::Event::Paste(_) if allow_kbd => {
+                    sent_paste = true;
+                    push_vk_combo(&mut out_cmds, &[0x11], 0x56);
+                }
+                egui::Event::Text(txt) if allow_kbd && !txt.is_empty() && !i.modifiers.ctrl && !i.modifiers.alt && !i.modifiers.command => {
+                    let clean: String = txt.chars().filter(|&c| c >= ' ').collect();
+                    if !clean.is_empty() {
                         out_cmds.push(ToAgent::Input {
                             kind: "text".into(),
                             x: 0.0,
@@ -4091,42 +4270,53 @@ fn forward_remote_input(
                             delta: 0,
                             vk: 0,
                             down: false,
-                            text: txt.clone(),
+                            text: clean,
                         });
                     }
-                    egui::Event::Key { key, pressed, .. } => {
-                        let vk = match key {
-                            egui::Key::Enter => Some(0x0D),
-                            egui::Key::Backspace => Some(0x08),
-                            egui::Key::Tab => Some(0x09),
-                            egui::Key::Escape => Some(0x1B),
-                            egui::Key::Delete => Some(0x2E),
-                            egui::Key::ArrowLeft => Some(0x25),
-                            egui::Key::ArrowUp => Some(0x26),
-                            egui::Key::ArrowRight => Some(0x27),
-                            egui::Key::ArrowDown => Some(0x28),
-                            _ => None,
-                        };
-                        if let Some(vk) = vk {
-                            out_cmds.push(ToAgent::Input {
-                                kind: "key".into(),
-                                x: 0.0,
-                                y: 0.0,
-                                button: 0,
-                                delta: 0,
-                                vk,
-                                down: *pressed,
-                                text: String::new(),
-                            });
+                }
+                egui::Event::Key { key, pressed, modifiers, .. } if allow_kbd => {
+                    if let Some((vk, is_special)) = egui_key_to_vk(*key) {
+                        let has_ctrl_or_alt = modifiers.ctrl || modifiers.alt || modifiers.command;
+                        if has_ctrl_or_alt {
+                            if *pressed {
+                                // Chống gửi trùng nếu egui đã phát Event::Copy / Cut / Paste cùng khung hình
+                                let is_dup_ccp = (modifiers.ctrl || modifiers.command)
+                                    && !modifiers.alt
+                                    && !modifiers.shift
+                                    && ((vk == 0x43 && sent_copy)
+                                        || (vk == 0x58 && sent_cut)
+                                        || (vk == 0x56 && sent_paste));
+                                if !is_dup_ccp {
+                                    let mut mods = Vec::with_capacity(3);
+                                    if modifiers.ctrl || modifiers.command {
+                                        mods.push(0x11); // VK_CONTROL
+                                    }
+                                    if modifiers.alt {
+                                        mods.push(0x12); // VK_MENU (Alt)
+                                    }
+                                    if modifiers.shift {
+                                        mods.push(0x10); // VK_SHIFT
+                                    }
+                                    push_vk_combo(&mut out_cmds, &mods, vk);
+                                }
+                            }
+                        } else if is_special {
+                            if modifiers.shift {
+                                if *pressed {
+                                    push_vk_combo(&mut out_cmds, &[0x10], vk);
+                                }
+                            } else {
+                                push_vk_key(&mut out_cmds, vk, *pressed);
+                            }
                         }
                     }
-                    _ => {}
                 }
+                _ => {}
             }
-        });
-        for cmd in out_cmds {
-            state.dispatch_cmd(vec![sid.to_string()], cmd);
         }
+    });
+    for cmd in out_cmds {
+        state.dispatch_cmd(vec![sid.to_string()], cmd);
     }
 }
 

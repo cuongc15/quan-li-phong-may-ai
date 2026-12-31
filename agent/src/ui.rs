@@ -64,11 +64,13 @@ pub fn mutex_exists(name: &str) -> bool {
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Threading::OpenMutexW;
     const SYNCHRONIZE_ACCESS: u32 = 0x0010_0000;
+    const ERROR_ACCESS_DENIED: u32 = 5;
     unsafe {
         let w = wide(name);
         let h = OpenMutexW(SYNCHRONIZE_ACCESS, 0, w.as_ptr());
         if h.is_null() {
-            false
+            // Nếu tiến trình quyền Admin đang giữ mutex thì tiến trình quyền thường nhận ERROR_ACCESS_DENIED
+            GetLastError() == ERROR_ACCESS_DENIED
         } else {
             CloseHandle(h);
             true

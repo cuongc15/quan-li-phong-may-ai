@@ -2523,19 +2523,49 @@ fn draw_games_catalog(ui: &mut Ui, state: &mut AppState) {
                                 });
                                 ui.label(RichText::new(*desc).size(12.0).color(MUTED));
                                 ui.add_space(6.0);
-                                if ui
-                                    .add(egui::Button::new(RichText::new("▶ Mở trò chơi 3D").color(Color32::WHITE)).fill(ACCENT))
-                                    .clicked()
-                                {
-                                    if let Some(g) = game_opt {
-                                        state.active_game = *g;
-                                        if *g == ActiveGame::GoldenBell && state.golden_bell.survivors.is_empty() {
-                                            sync_golden_bell_from_real_stations(state);
+                                let fs_mode = match game_opt {
+                                    Some(ActiveGame::Race) => Some("race"),
+                                    Some(ActiveGame::Space) => Some("space"),
+                                    Some(ActiveGame::Ocean) => Some("ocean"),
+                                    Some(ActiveGame::Jungle) => Some("jungle"),
+                                    Some(ActiveGame::Dragon) => Some("dragon"),
+                                    Some(ActiveGame::Fansipan) => Some("fansipan"),
+                                    _ => None,
+                                };
+                                ui.horizontal_wrapped(|ui| {
+                                    if let Some(m) = fs_mode {
+                                        if ui
+                                            .add(
+                                                egui::Button::new(
+                                                    RichText::new("🚀 Gửi toàn màn hình HS")
+                                                        .color(Color32::WHITE)
+                                                        .strong(),
+                                                )
+                                                .fill(OK),
+                                            )
+                                            .on_hover_text("Mở bảng theo dõi và phát ngay trò chơi 3D toàn màn hình vượt chướng ngại vật lên máy học sinh")
+                                            .clicked()
+                                        {
+                                            if let Some(g) = game_opt {
+                                                state.active_game = *g;
+                                            }
+                                            start_interactive_game_on_stations(state, m);
                                         }
-                                    } else if let Some(t) = tab_opt {
-                                        state.active_tab = *t;
                                     }
-                                }
+                                    if ui
+                                        .add(egui::Button::new(RichText::new("▶ Mở trò chơi 3D").color(Color32::WHITE)).fill(ACCENT))
+                                        .clicked()
+                                    {
+                                        if let Some(g) = game_opt {
+                                            state.active_game = *g;
+                                            if *g == ActiveGame::GoldenBell && state.golden_bell.survivors.is_empty() {
+                                                sync_golden_bell_from_real_stations(state);
+                                            }
+                                        } else if let Some(t) = tab_opt {
+                                            state.active_tab = *t;
+                                        }
+                                    }
+                                });
                             });
                     }
                 });

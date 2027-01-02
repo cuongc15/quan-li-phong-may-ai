@@ -836,14 +836,18 @@ public class Qlpm3DGameForm : Form
     private double nitroTimer = 0.0;
     private double penaltyTimer = 0.0;
     private double shakeTimer = 0.0;
-    private double bannerFlashTimer = 2.6;
+    private double bumpSlowTimer = 0.0;
+    private double bannerFlashTimer = 3.2;
     private double animTime = 0.0;
     private string flashMsg = "";
 
-    // Sao vàng năng lượng trên đường đi giữa các chặng
+    // Sao vàng năng lượng & Chướng ngại vật 3D trên đường đi giữa các vòng
     private double[] starZ;
     private double[] starLane;
     private bool[] starTaken;
+    private double[] obsZ;
+    private double[] obsLane;
+    private bool[] obsHit;
 
     // Hạt môi trường 3D (sao vũ trụ / tuyết / đom đóm / mây)
     private float[] partX = new float[95];
@@ -874,14 +878,22 @@ public class Qlpm3DGameForm : Form
         this.totalGates = qTexts.Length;
 
         this.Text = ModeDisplayName() + " — " + this.gameTitle;
+        this.StartPosition = FormStartPosition.Manual;
         this.FormBorderStyle = FormBorderStyle.None;
+        this.Bounds = Screen.PrimaryScreen.Bounds;
         this.WindowState = FormWindowState.Maximized;
-        this.StartPosition = FormStartPosition.CenterScreen;
         this.TopMost = true;
         this.DoubleBuffered = true;
         this.KeyPreview = true;
+        this.Shown += delegate {
+            this.Bounds = Screen.PrimaryScreen.Bounds;
+            this.TopMost = true;
+            this.Activate();
+            this.BringToFront();
+            this.Focus();
+        };
 
-        this.flashMsg = "🎮 DÙNG PHÍM MŨI TÊN ◀ ▶ ĐỂ LÁI THU THẬP SAO VÀNG — ĐẾN CHẶNG SẼ TỰ ĐỘNG BẬT CÂU HỎI TRẮC NGHIỆM!";
+        this.flashMsg = "🎮 DÙNG PHÍM ◀ ▶ NÉ CHƯỚNG NGẠI VẬT & ĂN SAO — GẶP CHƯỚNG NGẠI VẬT VÒNG PHẢI TRẢ LỜI ĐÚNG ĐỂ QUA VÒNG!";
 
         int totalStars = Math.Max(4, totalGates * 3);
         starZ = new double[totalStars];
@@ -894,6 +906,19 @@ public class Qlpm3DGameForm : Form
             starZ[i] = gIdx * GATE_SPACING + 28.0 + sub * 28.0;
             starLane[i] = ((i * 7) % 3 - 1) * 0.48;
             starTaken[i] = false;
+        }
+
+        int totalObs = Math.Max(2, totalGates * 2);
+        obsZ = new double[totalObs];
+        obsLane = new double[totalObs];
+        obsHit = new bool[totalObs];
+        for (int i = 0; i < totalObs; i++)
+        {
+            int gIdx = i / 2;
+            int sub = i % 2;
+            obsZ[i] = gIdx * GATE_SPACING + 44.0 + sub * 38.0;
+            obsLane[i] = (((i * 5 + 1) % 3) - 1) * 0.50;
+            obsHit[i] = false;
         }
 
         for (int s = 0; s < partX.Length; s++)
@@ -927,12 +952,12 @@ public class Qlpm3DGameForm : Form
 
     private string GateNoun()
     {
-        if (mode == "space") return "Cổng Tinh Vân";
-        if (mode == "ocean") return "Đảo Hải Đăng";
-        if (mode == "jungle") return "Cổng Đá Cổ Đại";
-        if (mode == "dragon") return "Tháp Phép Thuật";
-        if (mode == "fansipan") return "Trạm Độ Cao";
-        return "Cổng Laser";
+        if (mode == "space") return "Chướng ngại vật Thiên Thạch";
+        if (mode == "ocean") return "Chướng ngại vật Đá Ngầm";
+        if (mode == "jungle") return "Chướng ngại vật Cổng Đá";
+        if (mode == "dragon") return "Chướng ngại vật Tường Lửa";
+        if (mode == "fansipan") return "Chướng ngại vật Vách Băng";
+        return "Chướng ngại vật Rào Chắn";
     }
 
     private void ToggleFullscreenMode()
@@ -941,7 +966,9 @@ public class Qlpm3DGameForm : Form
         if (isFullscreen)
         {
             this.FormBorderStyle = FormBorderStyle.None;
+            this.Bounds = Screen.PrimaryScreen.Bounds;
             this.WindowState = FormWindowState.Maximized;
+            this.TopMost = true;
         }
         else
         {
@@ -999,6 +1026,7 @@ public class Qlpm3DGameForm : Form
 
         if (nitroTimer > 0.0) nitroTimer = Math.Max(0.0, nitroTimer - dt);
         if (shakeTimer > 0.0) shakeTimer = Math.Max(0.0, shakeTimer - dt);
+        if (bumpSlowTimer > 0.0) bumpSlowTimer = Math.Max(0.0, bumpSlowTimer - dt);
         if (bannerFlashTimer > 0.0) bannerFlashTimer = Math.Max(0.0, bannerFlashTimer - dt);
 
         if (!finished && penaltyTimer > 0.0)
@@ -1028,7 +1056,7 @@ public class Qlpm3DGameForm : Form
         if (camZ < stopZ - 0.35)
         {
             atCheckpoint = false;
-            double maxSpd = (nitroTimer > 0.0) ? 112.0 : 56.0;
+            double maxSpd = (nitroTimer > 0.0) ? 112.0 : ((bumpSlowTimer > 0.0) ? 24.0 : 56.0);
             double dist = stopZ - camZ;
             speed = Math.Min(maxSpd, Math.Max(18.0, dist * 2.4));
             camZ += speed * dt;
@@ -1036,7 +1064,11 @@ public class Qlpm3DGameForm : Form
             {
                 camZ = stopZ;
                 speed = 0.0;
-                if (!finished) atCheckpoint = true;
+                if (!finished)
+                {
+                    atCheckpoint = true;
+                    shakeTimer = 0.32;
+                }
             }
         }
         else
@@ -1046,7 +1078,7 @@ public class Qlpm3DGameForm : Form
             if (!finished) atCheckpoint = true;
         }
 
-        // Kiểm tra ăn Sao Vàng năng lượng trên đường đi
+        // Kiểm tra ăn Sao Vàng & va chạm Chướng ngại vật 3D trên đường đi
         if (!atCheckpoint && !finished)
         {
             for (int i = 0; i < starZ.Length; i++)
@@ -1057,6 +1089,17 @@ public class Qlpm3DGameForm : Form
                     bonusStars++;
                     flashMsg = string.Format("⭐ +10 XP SAO NĂNG LƯỢNG! (Đã thu thập {0} sao vàng)", bonusStars);
                     bannerFlashTimer = 1.4;
+                }
+            }
+            for (int i = 0; i < obsZ.Length; i++)
+            {
+                if (!obsHit[i] && Math.Abs((obsZ[i] - 4.0) - camZ) < 5.5 && Math.Abs(obsLane[i] - playerX) < 0.28)
+                {
+                    obsHit[i] = true;
+                    bumpSlowTimer = 1.1;
+                    shakeTimer = 0.45;
+                    flashMsg = "💥 VA PHẢI CHƯỚNG NGẠI VẬT! Dùng phím ◀ ▶ để lách né!";
+                    bannerFlashTimer = 1.5;
                 }
             }
         }
@@ -1209,7 +1252,7 @@ public class Qlpm3DGameForm : Form
             }
             else
             {
-                flashMsg = string.Format("🔥 CHÍNH XÁC! Đã mở {0} #{1} — Bứt tốc toàn màn hình tới Chặng #{2}!", GateNoun(), gatePassed, gatePassed + 1);
+                flashMsg = string.Format("🔥 CHÍNH XÁC! Đã vượt {0} Vòng #{1} — Bứt tốc sang Vòng #{2}!", GateNoun(), gatePassed, gatePassed + 1);
                 bannerFlashTimer = 2.4;
                 SendProgress(false);
             }
@@ -1276,7 +1319,7 @@ public class Qlpm3DGameForm : Form
 
             int sec = (int)sw.Elapsed.TotalSeconds;
             string tStr = string.Format("{0:00}:{1:00}", sec / 60, sec % 60);
-            string midTxt = string.Format("Chặng: {0}/{1}   |   ⭐ Sao: {2}   |   Sai: {3}   |   ⏱ {4}", gatePassed, totalGates, bonusStars, wrongCount, tStr);
+            string midTxt = string.Format("Vòng: {0}/{1}   |   ⭐ Sao: {2}   |   Sai: {3}   |   ⏱ {4}", gatePassed, totalGates, bonusStars, wrongCount, tStr);
             StringFormat sfm = new StringFormat();
             sfm.Alignment = StringAlignment.Far;
             g.DrawString(midTxt, fH, Brushes.Gold, new RectangleF(w - 640, 22, 445, 26), sfm);
@@ -1342,11 +1385,11 @@ public class Qlpm3DGameForm : Form
             sfh.LineAlignment = StringAlignment.Center;
             string hdrTxt;
             if (finished)
-                hdrTxt = "🏆 CHÚC MỪNG EM ĐÃ VƯỢT QUA TOÀN BỘ CÁC CHẶNG 3D!";
+                hdrTxt = "🏆 CHÚC MỪNG EM ĐÃ VƯỢT QUA TOÀN BỘ CHƯỚNG NGẠI VẬT & VỀ ĐÍCH!";
             else if (penaltyTimer > 0.0)
-                hdrTxt = string.Format("⛔ ĐÁP ÁN CHƯA ĐÚNG! Chờ {0:0.0} giây rồi chọn lại đáp án ĐÚNG để mở {1}!", penaltyTimer, GateNoun());
+                hdrTxt = string.Format("⛔ ĐÁP ÁN CHƯA ĐÚNG! Chướng ngại vật vẫn chặn đường — chờ {0:0.0} giây để chọn lại!", penaltyTimer);
             else
-                hdrTxt = string.Format("🛑 ĐÃ ĐẾN {0} #{1}/{2} — TRẢ LỜI TRẮC NGHIỆM ĐỂ ĐI TIẾP!", GateNoun().ToUpperInvariant(), gatePassed + 1, totalGates);
+                hdrTxt = string.Format("🚧 GẶP {0} (VÒNG #{1}/{2}) — TRẢ LỜI ĐÚNG ĐỂ QUA VÒNG!", GateNoun().ToUpperInvariant(), gatePassed + 1, totalGates);
             g.DrawString(hdrTxt, fHdr, Brushes.White, hdrRc, sfh);
         }
 
@@ -1388,7 +1431,7 @@ public class Qlpm3DGameForm : Form
         using (Pen qp = new Pen(Color.FromArgb(59, 130, 246), 2.0f))
             g.DrawRectangle(qp, qCard);
 
-        string qBody = string.Format("Câu hỏi Chặng #{0}/{1}:   {2}", gatePassed + 1, totalGates, qTexts[gatePassed]);
+        string qBody = string.Format("Câu hỏi vượt Chướng ngại vật Vòng #{0}/{1}:   {2}", gatePassed + 1, totalGates, qTexts[gatePassed]);
         using (Font fQ = new Font("Segoe UI", 14.5f, FontStyle.Bold))
         using (SolidBrush brInk = new SolidBrush(Color.FromArgb(15, 23, 42)))
         {
@@ -1652,7 +1695,30 @@ public class Qlpm3DGameForm : Form
             g.DrawEllipse(Pens.White, sx - sr * 0.8f, sy - sr * 1.6f + bounce, sr * 1.6f, sr * 1.6f);
         }
 
-        // Vẽ Cổng trạm câu hỏi 3D của từng chặng
+        // Vẽ Chướng ngại vật 3D trên làn đường (học sinh lách ◀ ▶ để né)
+        for (int i = 0; i < obsZ.Length; i++)
+        {
+            if (obsHit[i]) continue;
+            double rz = obsZ[i] - camZ;
+            if (rz < 2.0 || rz > maxDist) continue;
+            double ps = 14.0 / (rz + 6.0);
+            float sy = (float)(hy + (h - hy) * Math.Pow(ps / (14.0 / 7.2), 1.15));
+            double cv = Math.Sin(obsZ[i] * 0.020) * (rz * 0.9);
+            float rw = (float)(40.0 + roadScale * ps);
+            float ox = (float)(w * 0.5 + cv - playerX * 95.0 * ps + obsLane[i] * rw + shakeX);
+            float ow = Math.Max(14.0f, (float)(54.0 * ps));
+            float oh = Math.Max(14.0f, (float)(42.0 * ps));
+            RectangleF oRc = new RectangleF(ox - ow * 0.5f, sy - oh, ow, oh);
+            using (SolidBrush oBg = new SolidBrush(Color.FromArgb(235, 220, 38, 38))) g.FillRectangle(oBg, oRc);
+            using (Pen oStr = new Pen(Color.Gold, Math.Max(2.0f, ow * 0.14f)))
+            {
+                g.DrawLine(oStr, oRc.Left + 3, oRc.Top + oh * 0.35f, oRc.Right - 3, oRc.Top + oh * 0.35f);
+                g.DrawLine(oStr, oRc.Left + 3, oRc.Top + oh * 0.72f, oRc.Right - 3, oRc.Top + oh * 0.72f);
+            }
+            using (Pen oPen = new Pen(Color.White, 1.4f)) g.DrawRectangle(oPen, oRc.X, oRc.Y, oRc.Width, oRc.Height);
+        }
+
+        // Vẽ Cổng Chướng ngại vật chặn vòng 3D (trả lời đúng mới hạ rào qua vòng)
         for (int k = totalGates + 1; k >= 1; k--)
         {
             bool isFin = (k == totalGates + 1);
@@ -1677,15 +1743,28 @@ public class Qlpm3DGameForm : Form
                 g.FillRectangle(pBr, gcx + grw, gy - gh, pw, gh);
             }
             RectangleF ban = new RectangleF(gcx - grw - pw, gy - gh - gh * 0.24f, (grw + pw) * 2.0f, Math.Max(14.0f, gh * 0.26f));
-            using (SolidBrush bBg = new SolidBrush(Color.FromArgb(230, 15, 23, 42))) g.FillRectangle(bBg, ban);
+            using (SolidBrush bBg = new SolidBrush(Color.FromArgb(235, 15, 23, 42))) g.FillRectangle(bBg, ban);
             using (Pen bPen = new Pen(gCol, 2.2f)) g.DrawRectangle(bPen, ban.X, ban.Y, ban.Width, ban.Height);
 
             if (!opened && !isFin)
             {
-                using (Pen laser = new Pen(Color.FromArgb(165, 239, 68, 68), Math.Max(2.0f, pw * 0.3f)))
+                // Rào chắn chướng ngại vật vàng-đen + tia laser đỏ chặn ngang toàn bộ mặt đường
+                RectangleF barRc = new RectangleF(gcx - grw, gy - gh * 0.42f, grw * 2.0f, Math.Max(8.0f, gh * 0.24f));
+                using (SolidBrush hazBg = new SolidBrush(Color.FromArgb(225, 245, 158, 11))) g.FillRectangle(hazBg, barRc);
+                using (Pen hazStripe = new Pen(Color.FromArgb(220, 15, 23, 42), Math.Max(2.0f, barRc.Height * 0.28f)))
                 {
-                    g.DrawLine(laser, gcx - grw, gy - gh * 0.25f, gcx + grw, gy - gh * 0.25f);
-                    g.DrawLine(laser, gcx - grw, gy - gh * 0.52f, gcx + grw, gy - gh * 0.52f);
+                    int stripes = 7;
+                    float step = barRc.Width / stripes;
+                    for (int st = 0; st < stripes; st++)
+                    {
+                        float sx0 = barRc.Left + st * step;
+                        g.DrawLine(hazStripe, sx0, barRc.Bottom, sx0 + step * 0.55f, barRc.Top);
+                    }
+                }
+                using (Pen laser = new Pen(Color.FromArgb(200, 239, 68, 68), Math.Max(2.2f, pw * 0.34f)))
+                {
+                    g.DrawLine(laser, gcx - grw, gy - gh * 0.58f, gcx + grw, gy - gh * 0.58f);
+                    g.DrawLine(laser, gcx - grw, gy - gh * 0.78f, gcx + grw, gy - gh * 0.78f);
                 }
             }
 
@@ -1696,7 +1775,7 @@ public class Qlpm3DGameForm : Form
                     StringFormat sfa = new StringFormat();
                     sfa.Alignment = StringAlignment.Center;
                     sfa.LineAlignment = StringAlignment.Center;
-                    string txt = isFin ? "🏁 ĐÍCH ĐẾN VINH QUANG" : (opened ? ("✔ ĐÃ QUA CHẶNG #" + k) : ("❓ CHẶNG #" + k + " — TRẮC NGHIỆM"));
+                    string txt = isFin ? "🏁 ĐÍCH ĐẾN VINH QUANG" : (opened ? ("✔ ĐÃ QUA VÒNG #" + k) : ("🚧 CHƯỚNG NGẠI VẬT VÒNG #" + k + " — TRẢ LỜI ĐỂ QUA"));
                     g.DrawString(txt, fB, Brushes.White, ban, sfa);
                 }
             }

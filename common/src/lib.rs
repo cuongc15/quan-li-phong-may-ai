@@ -5,10 +5,14 @@ pub mod capture;
 pub mod license;
 pub mod proto;
 
-pub const VERSION: &str = "16.8.7";
-pub const BUILD_DATE: &str = "31/12/2026";
+pub const VERSION: &str = "16.8.8";
+pub const BUILD_DATE: &str = "02/01/2027";
 /// Nhật ký phiên bản hiển thị tại mục Giới thiệu / Thông tin phiên bản (không gắn vào tên phần mềm).
 pub const RELEASE_CHANGELOG: &[(&str, &str)] = &[
+    (
+        "16.8.8",
+        "Nâng cấp 6 trò chơi 3D trên máy học sinh phủ kín 100% toàn màn hình (che cả thanh Taskbar, tự nhận phím điều khiển), bổ sung Chướng ngại vật 3D trên đường chạy và Rào chắn Chướng ngại vật chặn vòng (bắt buộc trả lời đúng câu hỏi trắc nghiệm mới hạ rào qua vòng), kèm nút Gửi game toàn màn hình 1 chạm ngay trên Thư viện trò chơi.",
+    ),
     (
         "16.8.7",
         "Bổ sung nút '🗑 Xóa' chủ đề/bộ câu hỏi trong Trắc nghiệm nhanh (cả danh sách bên trái lẫn khung biên tập) và sửa lỗi chồng chữ 'Đúng' ở cột đáp án; nâng cấp phần Tự luận trong Phòng thi AI nội bộ LAN cho phép học sinh đính kèm trực tiếp tệp bài thực hành (Excel .xlsx, Word .docx, PowerPoint .pptx, PDF, Python, Scratch, ảnh, ZIP...) gửi thẳng về thư mục TuLuan_LAN trên máy giáo viên.",
